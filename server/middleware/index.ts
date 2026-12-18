@@ -21,8 +21,20 @@ export const t = initTRPC.context<Context>().meta<OpenApiMeta>().create({
 });
 
 export const router = t.router;
-export const publicProcedure = t.procedure;
-export const authProcedure = t.procedure.use(async ({ ctx, next, path }) => {
+const auditedProcedure = t.procedure.use(async ({ ctx, path, type, next }) => {
+  const result = await next();
+  const code = result.ok ? 'OK' : result.error.code;
+  const sensitive = /^(users\.|config\.|ai\.(?:create|update|delete|test|fetch)|plugin\.|mcpServers\.|notes\.(?:share|internalShare))/.test(path);
+  if (code !== 'OK' || (type === 'mutation' && sensitive)) {
+    console.info(JSON.stringify({ event: 'security.api', time: new Date().toISOString(), path, code, accountId: ctx?.id ?? null, ip: ctx?.ip ?? null }));
+  }
+  if (!result.ok && result.error.code === 'INTERNAL_SERVER_ERROR') {
+    throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'Internal server error' });
+  }
+  return result;
+});
+export const publicProcedure = auditedProcedure;
+export const authProcedure = auditedProcedure.use(async ({ ctx, next, path }) => {
   //@ts-ignore
   if (!ctx?.name || ctx?.requiresTwoFactor) {
     throw new TRPCError({
@@ -31,7 +43,7 @@ export const authProcedure = t.procedure.use(async ({ ctx, next, path }) => {
     })
   }
   if (ctx.permissions && Array.isArray(ctx.permissions)) {
-    const hasPermission = ctx.permissions.some(perm => path?.includes(perm));
+    const hasPermission = ctx.permissions.some(perm => path === perm || path?.startsWith(`${perm}.`));
     if (!hasPermission) {
       throw new TRPCError({
         code: "FORBIDDEN",

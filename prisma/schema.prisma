@@ -23,6 +23,8 @@ model accounts {
   note          Int             @default(0)
   role          String          @default("") @db.VarChar
   loginType     String          @default("") @db.VarChar
+  disabledAt    DateTime?       @db.Timestamptz(6)
+  tokenVersion  Int             @default(0)
   linkAccountId Int?
   createdAt     DateTime        @default(now()) @db.Timestamptz(6)
   updatedAt     DateTime        @updatedAt @db.Timestamptz(6)

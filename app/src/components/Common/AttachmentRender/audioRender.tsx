@@ -243,13 +243,7 @@ export const AudioRender = observer(({ files, preview = false }: Props) => {
 
         // Use file preview and construct proper URL like music manager does
         if (file.preview) {
-          let audioUrl = getBlinkoEndpoint(file.preview);
-          const token = RootStore.Get(UserStore).tokenData?.value?.token;
-          if (token) {
-            audioUrl = `${audioUrl}?token=${token}`;
-          }
-
-          audioRef.current.src = audioUrl;
+          audioRef.current.src = getBlinkoEndpoint(file.preview);
 
           // Add error handling for audio loading
           audioRef.current.addEventListener('error', (e) => {

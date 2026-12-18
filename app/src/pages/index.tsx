@@ -69,8 +69,7 @@ const Home = observer(() => {
   }, [isSharedView, blinko.sharedWithMeList.value]);
   const avatarSrc = (image?: string | null) => {
     if (!image) return undefined;
-    const token = RootStore.Get(UserStore).tokenData.value?.token;
-    return getBlinkoEndpoint(image + (token ? `?token=${token}` : ''));
+    return getBlinkoEndpoint(image);
   };
 
   const store = RootStore.Local(() => ({

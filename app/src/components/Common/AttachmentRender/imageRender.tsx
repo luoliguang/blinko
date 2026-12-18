@@ -120,7 +120,7 @@ const ImageRender = observer((props: IProps) => {
         </div>
       )}
       <div className='w-full'>
-        <PhotoView src={getBlinkoEndpoint(`${file.preview}?token=${RootStore.Get(UserStore).tokenData.value?.token}`)}>
+        <PhotoView src={getBlinkoEndpoint(file.preview)}>
           <div>
             <ImageThumbnailRender
               src={file.preview}

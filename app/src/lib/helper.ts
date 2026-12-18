@@ -224,10 +224,12 @@ export const helper = {
       a.download = name;
       a.click();
     },
-    downloadByLink(href: string) {
-      const a = document.createElement('a');
-      a.href = href + '?download=true&token='+RootStore.Get(UserStore).tokenData?.value?.token;
-      a.click();
+    async downloadByLink(href: string) {
+      const response = await fetch(href, { credentials: 'include' });
+      if (!response.ok) throw new Error('Download failed');
+      const blob = await response.blob();
+      const name = href.split('/').pop()?.split('?')[0] || 'download';
+      this.downloadByBlob(name, blob);
     },
   },
   env: {

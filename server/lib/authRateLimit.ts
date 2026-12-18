@@ -15,8 +15,6 @@ let lastSweep = Date.now();
 // Behind a reverse proxy (TRUST_PROXY=1), the real client IP is the first entry
 // of X-Forwarded-For; fall back to the socket address otherwise.
 const clientKey = (req: any): string => {
-  const xff = req.headers?.['x-forwarded-for'];
-  if (xff) return xff.toString().split(',')[0]!.trim();
   return req.ip || req.socket?.remoteAddress || 'unknown';
 };
 

@@ -1,5 +1,8 @@
 import express from 'express';
 import cors from 'cors';
+import cookieParser from 'cookie-parser';
+import { isTrustedOrigin, securityHeaders } from './lib/requestSecurity';
+import { rateLimit } from './lib/requestRateLimit';
 import path from 'path';
 import zlib from 'zlib';
 import fs from 'fs';
@@ -131,6 +134,22 @@ const errorHandler = (err: any, req: express.Request, res: express.Response, nex
  * Setup all API routes for the application
  */
 async function setupApiRoutes(app: express.Application) {
+  const authLimiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 60, scope: 'auth' });
+  const loginLimiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 30, scope: 'login' });
+  const apiLimiter = rateLimit({ windowMs: 60 * 1000, max: 600, scope: 'api' });
+  const registrationLimiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 10, scope: 'registration' });
+  app.use('/api', apiLimiter);
+  app.use('/api/auth/login', loginLimiter);
+  app.use('/api/auth/verify-2fa', loginLimiter);
+  app.use('/api/auth', authLimiter);
+  app.use('/api/v1/user/register', registrationLimiter);
+  app.use('/api/v1/user/upsert', registrationLimiter);
+  app.use('/api/trpc', (req, res, next) => {
+    if (req.path.split(',').some(path => /(?:^|\/)users\.(?:register|upsertUser|upsertUserByAdmin)$/.test(path))) {
+      return registrationLimiter(req, res, next);
+    }
+    next();
+  });
   // Authentication routes
   app.use('/api/auth', authRoutes);
 
@@ -142,7 +161,7 @@ async function setupApiRoutes(app: express.Application) {
         return createContext(req, res);
       },
       onError: ({ error }) => {
-        console.error('tRPC error:', error);
+        console.info(JSON.stringify({ event: 'security.trpc_error', code: error.code }));
       }
     })
   );
@@ -277,14 +296,30 @@ async function setupApiRoutes(app: express.Application) {
  */
 async function bootstrap() {
   try {
-    app.use(cors({
-      origin: true,
-      credentials: true
-    }));
+    app.use(securityHeaders);
+    app.use((req, res, next) => {
+      const origin = req.headers.origin;
+      if (origin && !isTrustedOrigin(origin, req)) {
+        return res.status(403).json({ error: 'Origin not allowed' });
+      }
+      cors({
+        origin: origin || false,
+        credentials: true,
+        methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+        allowedHeaders: ['Content-Type', 'Authorization']
+      })(req, res, next);
+    });
+
+    app.use(cookieParser());
 
     if (process.env.TRUST_PROXY === '1') {
       app.set('trust proxy', 1);
     }
+    app.use('/api/auth', (req, res, next) => {
+      const event = req.path === '/login' ? 'login' : req.path === '/verify-2fa' ? 'two_factor' : 'auth';
+      res.on('finish', () => console.info(JSON.stringify({ event: `security.${event}`, time: new Date().toISOString(), status: res.statusCode, ip: req.ip })));
+      next();
+    });
 
     const staticOptions = {
       maxAge: '7d',

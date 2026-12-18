@@ -44,7 +44,7 @@ export const UserAvatar = observer(({ account, guestName, isAuthor, blinkoItem, 
       {account ? (
         <>
           {account.image ? (
-            <FallbackImage src={blinkoItem?.originURL ? (blinkoItem.originURL + account.image) : getBlinkoEndpoint(account.image + `?token=${RootStore.Get(UserStore).tokenData.value?.token}`)} radius="full" alt="" width={size} height={size} />
+            <FallbackImage src={blinkoItem?.originURL ? (blinkoItem.originURL + account.image) : getBlinkoEndpoint(account.image)} radius="full" alt="" width={size} height={size} />
           ) : (
             <Avatar
               size={size}

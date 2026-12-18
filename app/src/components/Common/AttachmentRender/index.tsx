@@ -42,12 +42,7 @@ const AttachmentsRender = observer((props: IProps) => {
       {/* video render  */}
       <div className="columns-1 md:columns-1">
         {files?.filter(i => i.previewType == 'video').map((file, index) => {
-          // Add token to video URL for authentication
-          let videoUrl = getBlinkoEndpoint(file.preview);
-          const token = RootStore.Get(UserStore).tokenData?.value?.token;
-          if (token) {
-            videoUrl = `${videoUrl}?token=${token}`;
-          }
+          const videoUrl = getBlinkoEndpoint(file.preview);
           
           return (
             <div

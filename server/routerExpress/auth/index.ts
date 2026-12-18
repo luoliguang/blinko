@@ -4,34 +4,38 @@ import passport, { ensureOAuthStrategies } from './config';
 import { prisma } from '../../prisma';
 import { authenticator } from 'otplib';
 import { getGlobalConfig } from '../../routerTrpc/config';
-import { verifyToken, generateToken, generateApiToken } from '../../lib/helper';
+import { verifyToken, generateToken, getTokenFromRequest } from '../../lib/helper';
+import { setAuthCookie, clearAuthCookie } from '../../lib/authCookie';
 import { checkAuthRateLimit, recordAuthFailure, recordAuthSuccess } from '../../lib/authRateLimit';
 
-const router = express.Router();
+import { TwoFactorLogin, TwoFactorRateLimit } from '../../lib/twoFactorLogin';
 
-function handleOAuthCallback(req: any, res: any, err: any, user: any, info: any) {
+const router = express.Router();
+const pendingLogins = new TwoFactorLogin(prisma.session);
+const twoFactorLimit = new TwoFactorRateLimit();
+
+async function handleOAuthCallback(req: any, res: any, err: any, user: any, info: any) {
   if (err) {
-    console.error('OAuth authentication error:', err);
-    return res.redirect(`/oauth-callback?error=${encodeURIComponent(err.message || 'Authentication failed')}`);
+    console.error('OAuth authentication failed');
+    return res.redirect('/oauth-callback?error=Authentication%20failed');
   }
 
   if (!user) {
     if (info && info.requiresTwoFactor) {
-      return res.redirect(`/oauth-callback?requiresTwoFactor=true&userId=${info.userId}`);
+      const challenge = await pendingLogins.issue(Number(info.userId));
+      res.set('Referrer-Policy', 'no-referrer');
+      return res.redirect(`/oauth-callback#requiresTwoFactor=true&userId=${info.userId}&challenge=${challenge}`);
     }
-    return res.redirect(`/oauth-callback?error=${encodeURIComponent(info?.message || 'Authentication failed')}`);
+    return res.redirect('/oauth-callback?error=Authentication%20failed');
   }
 
   console.log('oauth verify success, user:', user.id);
-  
-  return res.redirect(`/oauth-callback?success=true&token=${encodeURIComponent(user.token)}`);
+  setAuthCookie(req, res, user.token);
+  return res.redirect('/oauth-callback?success=true');
 }
 
 const logOAuthRequest = (provider: string) => (req: any, res: any, next: any) => {
-  console.log(`OAuth ${provider} authentication request:`, {
-    url: req.url,
-    headers: req.headers['user-agent']
-  });
+  console.info('OAuth authentication request', { ip: req.ip });
   next();
 };
 
@@ -46,7 +50,7 @@ router.get('/callback/:providerId', async (req, res, next) => {
   await ensureOAuthStrategies(providerId);
   console.log(`${providerId} callback route accessed`);
   passport.authenticate(providerId, (err, user, info) => {
-    handleOAuthCallback(req, res, err, user, info);
+    void handleOAuthCallback(req, res, err, user, info).catch(next);
   })(req, res, next);
 });
 
@@ -89,14 +93,16 @@ router.post('/login', (req, res, next) => {
 
     if (!user) {
       if (info && info.requiresTwoFactor) {
-        // Correct password, awaiting 2FA — not a failed attempt.
+        let challenge: string;
+        try { challenge = await pendingLogins.issue(Number(info.userId)); } catch { return res.status(503).json({ error: 'Unable to start verification' }); }
         return res.status(200).json({
           requiresTwoFactor: true,
+          challenge,
           userId: info.userId,
         });
       }
       recordAuthFailure(req);
-      return res.status(401).json({ error: info.message || 'Authentication failed' });
+      return res.status(401).json({ error: info?.message || 'Authentication failed' });
     }
 
     try {
@@ -105,6 +111,7 @@ router.post('/login', (req, res, next) => {
       });
 
       recordAuthSuccess(req);
+      setAuthCookie(req, res, user.token);
       return res.json({
         user: {
           id: user.id,
@@ -113,10 +120,9 @@ router.post('/login', (req, res, next) => {
           nickname: user.nickname,
           image: user.image,
         },
-        token: user.token,
       });
     } catch (error) {
-      console.error('Login error:', error);
+      console.error('Login error');
       return res.status(500).json({ error: 'Login error' });
     }
   })(req, res, next);
@@ -131,18 +137,24 @@ router.post('/verify-2fa', async (req: any, res) => {
       return res.status(429).json({ error: 'Too many attempts, please try again later' });
     }
 
+    if (!twoFactorLimit.allow(req.ip || req.socket.remoteAddress || 'unknown')) {
+      return res.status(429).json({ error: 'Too many verification attempts' });
+    }
     const userId = req.body.userId;
 
-    if (!userId || !req.body.code) {
+    if (!userId || typeof req.body.code !== 'string' || !/^\d{6}$/.test(req.body.code)) {
       return res.status(400).json({ error: 'Missing required parameters' });
     }
 
+    const attempt = await pendingLogins.begin(req.body.challenge, userId);
+    if (!attempt) return res.status(401).json({ error: 'Invalid or expired login challenge' });
+
     const user = await prisma.accounts.findUnique({
-      where: { id: Number(userId) },
+      where: { id: attempt.userId },
     });
 
-    if (!user) {
-      return res.status(404).json({ error: 'User not found' });
+    if (!user || user.disabledAt) {
+      return res.status(401).json({ error: 'Account is unavailable' });
     }
 
     const config = await getGlobalConfig({
@@ -156,6 +168,10 @@ router.post('/verify-2fa', async (req: any, res) => {
       },
     });
 
+    if (!config.twoFactorEnabled || !config.twoFactorSecret) {
+      return res.status(401).json({ error: 'Two-factor authentication is not enabled' });
+    }
+
     const isValidToken = authenticator.verify({
       token: req.body.code,
       secret: config.twoFactorSecret ?? '',
@@ -167,17 +183,16 @@ router.post('/verify-2fa', async (req: any, res) => {
     }
     recordAuthSuccess(req);
 
+    if (!(await pendingLogins.consume(attempt))) {
+      return res.status(401).json({ error: 'Login challenge already used or expired' });
+    }
     const token = await generateToken(user, true);
-    const apiToken = await generateApiToken({ id: user.id, name: user.name ?? '', role: user.role });
-    await prisma.accounts.update({
-      where: { id: user.id },
-      data: { apiToken }
-    });
 
     console.log('2FA verification successful:', {
       user: user.id
     });
 
+    setAuthCookie(req, res, token);
     return res.json({
       user: {
         id: user.id,
@@ -186,23 +201,20 @@ router.post('/verify-2fa', async (req: any, res) => {
         nickname: user.nickname,
         image: user.image,
       },
-      token,
     });
   } catch (error) {
-    console.error('2FA verification error:', error);
+    console.error('2FA verification error');
     return res.status(500).json({ error: 'Verification failed' });
   }
 });
 
 router.get('/profile', async (req: any, res) => {
   try {
-    const authHeader = req.headers.authorization;
-    if (!authHeader || !authHeader.startsWith('Bearer ')) {
+    const tokenData = await getTokenFromRequest(req);
+    if (!tokenData) {
       return res.status(401).json({ error: 'Not authenticated' });
     }
-
-    const token = authHeader.substring(7);
-    const decoded = await verifyToken(token);
+    const decoded = tokenData;
 
     if (!decoded) {
       return res.status(401).json({ error: 'Invalid token' });
@@ -212,8 +224,8 @@ router.get('/profile', async (req: any, res) => {
       where: { id: Number(decoded.sub) },
     });
 
-    if (!user) {
-      return res.status(404).json({ error: 'User not found' });
+    if (!user || user.disabledAt) {
+      return res.status(401).json({ error: 'Account is unavailable' });
     }
 
     console.log('Profile access:', {
@@ -230,7 +242,7 @@ router.get('/profile', async (req: any, res) => {
       },
     });
   } catch (error) {
-    console.error('Profile error:', error);
+    console.error('Profile error');
     return res.status(401).json({ error: 'Authentication failed' });
   }
 });
@@ -253,26 +265,20 @@ router.get('/:providerId', logOAuthRequest('Custom'), async (req, res, next) => 
 
 
 router.post('/logout', (req: any, res) => {
+  clearAuthCookie(req, res);
   res.json({ message: 'Logout successful' });
 });
 
 router.get('/validate-token', async (req, res) => {
   try {
-    const authHeader = req.headers.authorization;
-    if (!authHeader || !authHeader.startsWith('Bearer ')) {
-      return res.status(401).json({ valid: false, error: 'Token not provided' });
-    }
-
-    const token = authHeader.substring(7);
-    const decoded = await verifyToken(token);
-
+    const decoded = await getTokenFromRequest(req);
     if (!decoded) {
       return res.status(401).json({ valid: false, error: 'Invalid token' });
     }
 
-    return res.json({ valid: true, user: decoded });
+    return res.json({ valid: true, user: { id: decoded.id, name: decoded.name, role: decoded.role } });
   } catch (error) {
-    console.error('Token validation error:', error);
+    console.error('Token validation error');
     return res.status(500).json({ valid: false, error: 'Validation failed' });
   }
 });

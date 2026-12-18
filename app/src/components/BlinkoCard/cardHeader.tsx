@@ -36,8 +36,7 @@ export const CardHeader = observer(({ blinkoItem, blinko, isShareMode, isReadOnl
   // Blinko avatar images are relative paths that need the endpoint + auth token
   const avatarSrc = (image?: string | null) => {
     if (!image) return undefined;
-    const token = RootStore.Get(UserStore).tokenData.value?.token;
-    return getBlinkoEndpoint(image + (token ? `?token=${token}` : ''));
+    return getBlinkoEndpoint(image);
   };
 
   const handleTodoToggle = async (e) => {

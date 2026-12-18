@@ -7,6 +7,7 @@ import { prisma } from "@server/prisma";
 import { User } from "@server/context";
 import { Request as ExpressRequest } from 'express';
 import { getGlobalConfig } from "@server/routerTrpc/config";
+import { AUTH_COOKIE_NAME } from "@server/lib/authCookie";
 
 type SendWebhookOptions = {
   activityType?: string;
@@ -171,11 +172,19 @@ export const getNextAuthSecret = async () => {
 
 export const generateApiToken = async (user: { id: number, name: string, role: string }, permissions?: string[]) => {
   const secret = await getNextAuthSecret();
+  const account = await prisma.accounts.findUnique({
+    where: { id: user.id },
+    select: { tokenVersion: true, disabledAt: true }
+  });
+  if (!account || account.disabledAt) {
+    throw new Error('Account is unavailable');
+  }
   return jwt.sign(
     {
       role: user.role,
       name: user.name,
       sub: user.id.toString(),
+      tokenVersion: account.tokenVersion,
       exp: Math.floor(Date.now() / 1000) + (60 * 60 * 24 * 365 * 100),
       iat: Math.floor(Date.now() / 1000),
       permissions
@@ -186,12 +195,20 @@ export const generateApiToken = async (user: { id: number, name: string, role: s
 
 export const generateToken = async (user: any, twoFactorVerified = false) => {
   const secret = await getNextAuthSecret();
+  const account = await prisma.accounts.findUnique({
+    where: { id: Number(user.id) },
+    select: { tokenVersion: true, disabledAt: true }
+  });
+  if (!account || account.disabledAt) {
+    throw new Error('Account is unavailable');
+  }
   return jwt.sign(
     {
       sub: user.id,
       name: user.name,
       role: user.role || 'user',
       twoFactorVerified,
+      tokenVersion: account.tokenVersion,
       exp: Math.floor(Date.now() / 1000) + (60 * 60 * 24 * 30),
       iat: Math.floor(Date.now() / 1000)
     },
@@ -201,39 +218,45 @@ export const generateToken = async (user: any, twoFactorVerified = false) => {
 };
 
 export const verifyToken = async (token: string) => {
-  const secret = await getNextAuthSecret();
   try {
-    const decoded = jwt.verify(token, secret) as User;
-    return decoded;
-  } catch (error) {
-    console.error('Token verification failed:', error);
+    const secret = await getNextAuthSecret();
+    const decoded = jwt.verify(token, secret) as User & { tokenVersion?: number };
+    const account = await prisma.accounts.findUnique({
+      where: { id: Number(decoded.sub) },
+      select: { id: true, name: true, role: true, disabledAt: true, tokenVersion: true }
+    });
+    if (!account || account.disabledAt) return null;
+    if (Number(decoded.tokenVersion ?? 0) !== account.tokenVersion) return null;
+    return {
+      ...decoded,
+      sub: String(account.id),
+      name: account.name,
+      role: account.role,
+      tokenVersion: account.tokenVersion
+    } as User;
+  } catch {
     return null;
   }
 };
 
 export const getTokenFromRequest = async (req: ExpressRequest) => {
   try {
-    if (req.headers && typeof req.headers === 'object') {
-      const authHeader = req.headers.authorization;
-      if (authHeader) {
-        const token = authHeader.replace("Bearer ", "");
-        const tokenData = await verifyToken(token);
-        if (tokenData) return { ...tokenData, id: tokenData.sub, token };
-      }
-    }
-
-    if (req.query && req.query.token) {
-      const token = req.query.token as string;
-      const tokenData = await verifyToken(token);
-      if (tokenData) return { ...tokenData, id: tokenData.sub, token };
-    }
-
-    return null;
-  } catch (error) {
-    console.error('Token retrieval error:', error);
+    const authHeader = req.headers?.authorization;
+    const bearerToken = typeof authHeader === 'string' && authHeader.startsWith('Bearer ')
+      ? authHeader.slice(7).trim()
+      : '';
+    const cookieToken = typeof (req as any).cookies?.[AUTH_COOKIE_NAME] === 'string'
+      ? (req as any).cookies[AUTH_COOKIE_NAME]
+      : '';
+    const token = bearerToken || cookieToken;
+    if (!token) return null;
+    const tokenData = await verifyToken(token);
+    if (!tokenData) return null;
+    return { ...tokenData, id: tokenData.sub, token };
+  } catch {
     return null;
   }
-}
+};
 
 export const getAllPathTags = async () => {
   const flattenTags = await prisma.tag.findMany();
@@ -340,11 +363,4 @@ export const getUserFromRequest = async (req: any) => {
 
   return await getTokenFromRequest(req);
 };
-
-// 生成带token的URL
-export const generateUrlWithToken = async (url: string, user: any) => {
-  const token = await generateToken(user);
-  const separator = url.includes('?') ? '&' : '?';
-  return `${url}${separator}token=${token}`;
-}
 

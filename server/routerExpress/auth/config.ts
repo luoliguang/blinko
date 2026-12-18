@@ -15,6 +15,13 @@ import { cache } from '@shared/lib/cache';
 // Cache TTL in milliseconds (20 seconds)
 const CACHE_TTL = 20 * 1000;
 
+const isRegistrationAllowed = async (): Promise<boolean> => {
+  const row = (await prisma.config.findFirst({ where: { key: 'isAllowRegister', userId: null } }))
+    ?? (await prisma.config.findFirst({ where: { key: 'isAllowRegister' } }));
+  const value = (row?.config as any)?.value;
+  return value === true || value === 'true';
+};
+
 let oauthStrategiesInitialized = false;
 let oauthInitializationPromise: Promise<string[]> | null = null;
 const registeredOAuthProviderIds = new Set<string>();
@@ -76,6 +83,9 @@ async function handleOAuthCallback(accessToken: string, refreshToken: string, pr
     });
 
     if (!existingUser) {
+      if (!(await isRegistrationAllowed())) {
+        return done(null, false, { message: 'Registration is disabled' });
+      }
       const newUser = await prisma.accounts.create({
         data: {
           name: userName,
@@ -97,6 +107,9 @@ async function handleOAuthCallback(accessToken: string, refreshToken: string, pr
 
       return done(null, { ...newUser, token });
     } else {
+      if (existingUser.disabledAt) {
+        return done(null, false, { message: 'Account is unavailable' });
+      }
       let realUser = existingUser;
       if (existingUser.linkAccountId) {
         realUser = await cache.wrap(`linked_account_${existingUser.linkAccountId}`, async () => {
@@ -159,14 +172,15 @@ const initJwtStrategy = async () => {
           return done(null, false, { message: 'Token expired' });
         }
 
-        const user = await cache.wrap(`user_by_id_${jwtPayload.sub}`, async () => {
-          return await prisma.accounts.findUnique({
-            where: { id: Number(jwtPayload.sub) },
-          });
-        }, { ttl: CACHE_TTL });
+        const user = await prisma.accounts.findUnique({
+          where: { id: Number(jwtPayload.sub) },
+        });
 
-        if (!user) {
-          return done(null, false, { message: 'User not found' });
+        if (!user || user.disabledAt) {
+          return done(null, false, { message: 'Account is unavailable' });
+        }
+        if (Number(jwtPayload.tokenVersion ?? 0) !== user.tokenVersion) {
+          return done(null, false, { message: 'Token has been revoked' });
         }
 
         if (!jwtPayload.twoFactorVerified) {
@@ -203,11 +217,9 @@ const initLocalStrategy = () => {
       },
       async (username, password, done) => {
         try {
-          const users = await cache.wrap(`users_by_name_${username}`, async () => {
-            return await prisma.accounts.findMany({
-              where: { name: username },
-            });
-          }, { ttl: CACHE_TTL });
+          const users = await prisma.accounts.findMany({
+            where: { name: username, disabledAt: null },
+          });
 
           if (users.length === 0) {
             return done(null, false, { message: 'User not found' });

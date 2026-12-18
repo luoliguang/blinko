@@ -25,8 +25,10 @@ export class UserStore implements Store {
   sid = 'user';
   constructor() {
     makeAutoObservable(this)
+    try { if (typeof window !== 'undefined') window.localStorage.removeItem('password'); } catch { /* Storage may be unavailable. */ }
   }
   tokenData = new StorageState<TokenData | null>({ key: 'blinkoToken', value: null });
+  sessionVerified = false;
   theme: any = 'light';
   isSetup: boolean = false;
   languageInitialized: boolean = false;
@@ -55,7 +57,7 @@ export class UserStore implements Store {
   }
 
   get token(): string | null {
-    return this.tokenData.value?.token || null;
+    return null;
   }
 
   get requiresTwoFactor(): boolean {
@@ -82,7 +84,7 @@ export class UserStore implements Store {
   }
 
   get isLogin() {
-    return !!this.token;
+    return this.sessionVerified && !!this.tokenData.value?.user?.id && !this.requiresTwoFactor;
   }
 
   get blinko() {
@@ -114,6 +116,7 @@ export class UserStore implements Store {
         });
         return false;
       }
+
 
       const res = await signIn('oauth-2fa', {
         userId,
@@ -164,7 +167,6 @@ export class UserStore implements Store {
     eventBus.emit('user:ready', this);
   }
 
-
   async initializeFonts(savedFontStyle: string) {
     try {
       if (api.fonts) {
@@ -182,6 +184,7 @@ export class UserStore implements Store {
 
   clear() {
     this.tokenData.save(null);
+    this.sessionVerified = false;
     this.isSetup = false;
     localStorage.removeItem('token');
     eventBus.emit('user:clear', this);
@@ -271,7 +274,6 @@ export class UserStore implements Store {
       this.themeInitialized = true;
     }
 
-
     const darkElement = document.querySelector('.dark')
     const lightElement = document.querySelector('.light')
 
@@ -335,16 +337,9 @@ export class UserStore implements Store {
   handleToken(tokenData: TokenData | null, successCallback?: () => void) {
     const location = window.location;
 
-    if (tokenData && (tokenData.user || tokenData.token)) {
-      if (tokenData.token && (!tokenData.user || !tokenData.user.id)) {
-        this.tokenData.save({
-          ...tokenData,
-          user: tokenData.user || { id: '' }
-        });
-      } else {
-        this.tokenData.save(tokenData);
-      }
-
+    if (tokenData && tokenData.user?.id) {
+      this.sessionVerified = !tokenData.requiresTwoFactor;
+      this.tokenData.save(tokenData);
       this.isSetup = true;
 
       if (tokenData.requiresTwoFactor) {
@@ -359,7 +354,8 @@ export class UserStore implements Store {
         successCallback();
       }
     } else {
-      console.log('clearing user token');
+      console.log('clearing user session');
+      this.sessionVerified = false;
       this.clear();
 
       const pathname = location.pathname;

@@ -222,10 +222,7 @@ export class MusicManagerStore implements Store {
 
     if (track.file.preview) {
       try {
-        let audioUrl = getBlinkoEndpoint(track.file.preview);
-        audioUrl = `${audioUrl}?token=${RootStore.Get(UserStore).tokenData?.value?.token}`;
-
-        this.audioElement.src = audioUrl;
+        this.audioElement.src = getBlinkoEndpoint(track.file.preview);
 
         try {
           await new Promise<void>((resolve, reject) => {

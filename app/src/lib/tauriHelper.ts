@@ -74,8 +74,7 @@ export async function downloadFromLink(uri: string, filename?: string) {
             filename = url.pathname.split('/').pop() || 'downloaded_file';
         }
 
-        const token = RootStore.Get(UserStore).tokenData.value?.token;
-        const downloadUrl = token ? `${uri}?token=${token}` : uri;
+        const downloadUrl = uri;
 
         if (isAndroid()) {
             const downloadDirPath = await downloadDir();

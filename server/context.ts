@@ -36,10 +36,10 @@ export async function createContext(req: Request, res: Response) {
       return { ...token, id: token.sub, ip: req?.ip || '0.0.0.0', userAgent } as User;
     }
   } catch (error) {
-    console.error('get token error:', error);
+    // Invalid or revoked credentials are treated as an anonymous context.
   }
   
-  return { userAgent } as User;
+  return { userAgent, ip: req?.ip || req?.socket?.remoteAddress || 'unknown' } as User;
 }
 
 export type Context = Awaited<ReturnType<typeof createContext>>;

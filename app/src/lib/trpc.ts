@@ -4,17 +4,7 @@ import superjson from 'superjson';
 import { getBlinkoEndpoint } from './blinkoEndpoint';
 import { RootStore } from '@/store';
 import { UserStore } from '@/store/user';
-const headers = () => {
-  const userStore = RootStore.Get(UserStore);
-  const token = userStore.token;
-  const baseHeaders: Record<string, string> = {};
-
-  if (token) {
-    baseHeaders['Authorization'] = `Bearer ${token}`;
-  }
-
-  return baseHeaders;
-};
+const headers = () => ({});
 
 
 const getLinks = (useStream = false) => {
@@ -28,6 +18,7 @@ const getLinks = (useStream = false) => {
         fetch(url, options) {
           return fetch(url, {
             ...options,
+            credentials: 'include',
             signal: AbortSignal.timeout(5 * 60 * 1000) // 5 minutes
           });
         }
@@ -46,6 +37,7 @@ const getLinks = (useStream = false) => {
         fetch(url, options) {
           return fetch(url, {
             ...options,
+            credentials: 'include',
             signal: AbortSignal.timeout(5 * 60 * 1000) // 5 minutes
           });
         }
@@ -59,6 +51,7 @@ const getLinks = (useStream = false) => {
         fetch(url, options) {
           return fetch(url, {
             ...options,
+            credentials: 'include',
             signal: AbortSignal.timeout(5 * 60 * 1000) // 5 minutes
           });
         }
@@ -78,6 +71,7 @@ const getLinks = (useStream = false) => {
         fetch(url, options) {
           return fetch(url, {
             ...options,
+            credentials: 'include',
             signal: AbortSignal.timeout(5 * 60 * 1000) // 5 minutes
           });
         }
@@ -91,6 +85,7 @@ const getLinks = (useStream = false) => {
         fetch(url, options) {
           return fetch(url, {
             ...options,
+            credentials: 'include',
             signal: AbortSignal.timeout(5 * 60 * 1000) // 5 minutes
           });
         }

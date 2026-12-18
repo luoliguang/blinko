@@ -53,7 +53,7 @@ export const ResourceItemPreview = ({
     <div className={`w-full flex items-center gap-2 p-2 rounded-md cursor-pointer group ${className}`} onClick={onClick}>
       {isImage ? (
         <PhotoProvider>
-          <PhotoView src={getBlinkoEndpoint(`${item.path}?token=${RootStore.Get(UserStore).tokenData.value?.token}`)}>
+          <PhotoView src={getBlinkoEndpoint(item.path)}>
             <div>
               <ImageThumbnailRender src={item.path} className="!w-[28px] !h-[28px] object-cover rounded" />
             </div>
@@ -131,7 +131,7 @@ export const ResourceGridItem = observer(({ item, isSelected, onSelect, onFolder
       </div>
       <div className="aspect-square w-full flex items-center justify-center bg-default-100 overflow-hidden">
         {isImage ? (
-          <PhotoView src={getBlinkoEndpoint(`${item.path}?token=${RootStore.Get(UserStore).tokenData.value?.token}`)}>
+          <PhotoView src={getBlinkoEndpoint(item.path)}>
             <div className="w-full h-full cursor-pointer">
               <ImageThumbnailRender src={item.path} className="!w-full !h-full object-cover" />
             </div>

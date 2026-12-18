@@ -3,6 +3,7 @@ import { getBlinkoEndpoint } from '@/lib/blinkoEndpoint';
 import { eventBus } from '@/lib/event';
 import { RootStore } from '@/store';
 import { UserStore } from '@/store/user';
+import { newPendingTwoFactor } from '@/lib/pendingTwoFactor';
 
 let navigateFunction: ((path: string) => void) | null = null;
 
@@ -30,6 +31,8 @@ export interface TokenData {
   token?: string;
   expires?: string;
   requiresTwoFactor?: boolean;
+  challenge?: string;
+  challengeExpiresAt?: number;
   [key: string]: any;
 }
 
@@ -45,6 +48,7 @@ type SignInResponse = {
   status: number;
   url?: string;
   requiresTwoFactor?: boolean;
+  challenge?: string;
   userId?: number;
   token?: string;
 };
@@ -54,26 +58,14 @@ type SignInResponse = {
  */
 export async function getTokenData(): Promise<TokenData | null> {
   try {
-    const userStore = RootStore.Get(UserStore);
-    const token = userStore.token;
-    
-    if (!token) {
-      return null;
-    }
-    
     const response = await fetch(getBlinkoEndpoint('/api/auth/profile'), {
-      headers: {
-        'Authorization': `Bearer ${token}`
-      }
+      credentials: 'include',
     });
-    
     if (response.ok) {
       const data = await response.json();
-      data.token = token;
       eventBus.emit('user:token', data);
       return data;
     }
-    
     return null;
   } catch (error) {
     console.error('Failed to get token data:', error);
@@ -93,6 +85,7 @@ export async function signIn(
       console.log('signIn Endpoint', getBlinkoEndpoint('/api/auth/login'));
       const response = await fetch(getBlinkoEndpoint('/api/auth/login'), {
         method: 'POST',
+        credentials: 'include',
         headers: { 
           'Content-Type': 'application/json',
         },
@@ -105,19 +98,16 @@ export async function signIn(
       const data = await response.json();
 
       if (data.requiresTwoFactor) {
-        const tokenData = {
-          requiresTwoFactor: true,
-          user: {
-            id: String(data.userId)
-          }
-        };
-        
+        const tokenData = newPendingTwoFactor(data.userId, data.challenge);
+        if (!tokenData) return { ok: false, status: 401, error: 'Invalid login challenge' };
+
         eventBus.emit('user:token', tokenData);
         eventBus.emit('user:showTwoFactor', { userId: data.userId });
         
         return {
           ok: true,
           requiresTwoFactor: true,
+          challenge: data.challenge,
           userId: data.userId,
           status: response.status,
         };
@@ -134,7 +124,6 @@ export async function signIn(
         return { 
           ok: true, 
           status: response.status,
-          token: data.token,
         };
       }
 
@@ -148,12 +137,14 @@ export async function signIn(
     if (provider === 'oauth-2fa') {
       const response = await fetch(getBlinkoEndpoint('/api/auth/verify-2fa'), {
         method: 'POST',
+        credentials: 'include',
         headers: { 
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({
           userId: options.userId,
           code: options.twoFactorCode,
+          challenge: options.challenge || RootStore.Get(UserStore).tokenData.value?.challenge,
         }),
       });
 
@@ -170,7 +161,6 @@ export async function signIn(
         return { 
           ok: true, 
           status: response.status,
-          token: data.token,
         };
       }
 
@@ -205,9 +195,9 @@ export async function signOut(options: { redirect?: boolean; callbackUrl?: strin
     
     await fetch(getBlinkoEndpoint('/api/auth/logout'), {
       method: 'POST',
+      credentials: 'include',
       headers: {
         'Content-Type': 'application/json',
-        'Authorization': `Bearer ${userStore.token || ''}`
       },
     });
 

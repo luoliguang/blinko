@@ -3,11 +3,11 @@ import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
 import { prisma } from '../prisma';
 import { Prisma } from '@prisma/client';
-import { accountsSchema } from '@shared/lib/prismaZodType';
 import { hashPassword, verifyPassword } from '@prisma/seed';
 import { generateTOTP, generateTOTPQRCode, verifyTOTP, generateApiToken } from "@server/lib/helper";
 import { deleteNotes } from './note';
 import { createSeed } from '@prisma/seedData';
+import { getGlobalConfig } from './config';
 
 // Registration is allowed only when the global `isAllowRegister` config is
 // explicitly true. Anything else — missing, false, or a malformed/stringified
@@ -30,9 +30,27 @@ export const userRouter = router({
       }
     })
     .input(z.void())
-    .output(z.array(accountsSchema))
+    .output(z.array(z.object({
+      id: z.number(),
+      name: z.string().nullable(),
+      nickname: z.string().nullable(),
+      role: z.string(),
+      loginType: z.string().nullable(),
+      image: z.string().nullable(),
+      description: z.string().nullable(),
+      linkAccountId: z.number().nullable(),
+      createdAt: z.date(),
+      updatedAt: z.date(),
+      disabledAt: z.date().nullable(),
+    })))
     .query(async () => {
-      return await prisma.accounts.findMany()
+      return await prisma.accounts.findMany({
+        select: {
+          id: true, name: true, nickname: true, role: true, loginType: true,
+          image: true, description: true, linkAccountId: true,
+          createdAt: true, updatedAt: true, disabledAt: true,
+        }
+      })
     }),
   publicUserList: publicProcedure
     .meta({
@@ -104,7 +122,7 @@ export const userRouter = router({
     })
     .input(z.object({
       id: z.number(),
-      originalPassword: z.string()
+      originalPassword: z.string().min(1)
     }))
     .output(z.boolean())
     .mutation(async ({ input, ctx }) => {
@@ -112,10 +130,8 @@ export const userRouter = router({
       if (!user) {
         throw new TRPCError({ code: 'NOT_FOUND', message: 'User not found' })
       }
-      if (input.originalPassword) {
-        if (!(await verifyPassword(input.originalPassword, user?.password ?? ''))) {
-          throw new TRPCError({ code: 'UNAUTHORIZED', message: 'Password is incorrect' });
-        }
+      if (user.id === Number(ctx.id) || user.loginType || !user.password || !(await verifyPassword(input.originalPassword, user.password))) {
+        throw new TRPCError({ code: 'UNAUTHORIZED', message: 'Invalid account credentials' });
       }
       await prisma.accounts.update({ where: { id: Number(ctx.id) }, data: { linkAccountId: user.id } })
       return true
@@ -129,7 +145,10 @@ export const userRouter = router({
     })
     .input(z.object({ id: z.number() }))
     .output(z.boolean())
-    .mutation(async ({ input }) => {
+    .mutation(async ({ input, ctx }) => {
+      if (input.id !== Number(ctx.id)) {
+        throw new TRPCError({ code: 'FORBIDDEN', message: 'You can only unlink your own account' });
+      }
       await prisma.accounts.updateMany({
         where: { linkAccountId: input.id },
         data: { linkAccountId: null }
@@ -298,6 +317,7 @@ export const userRouter = router({
       const user = await prisma.accounts.findFirst({ where: { id: Number(ctx.id) } })
       if (user) {
         const token = await generateApiToken({ id: user.id, name: user.name ?? '', role: user.role })
+
         await prisma.accounts.update({ where: { id: user.id }, data: { apiToken: token } })
         return true
       } else {
@@ -320,7 +340,7 @@ export const userRouter = router({
         id: user.id,
         name: user.name ?? '',
         role: user.role,
-        permissions: ['notes.upsert', 'ai.completions', 'users.list', 'users.genTokenByUserId']
+        permissions: ['notes.upsert', 'ai.completions']
       });
 
       return { token };
@@ -479,6 +499,9 @@ export const userRouter = router({
           return true;
         } else {
           // Creating new user - only allow if no users exist or registration is allowed
+          if (!(await isRegistrationAllowed())) {
+            throw new TRPCError({ code: 'FORBIDDEN', message: 'Registration is disabled' });
+          }
           if (!password) {
             throw new TRPCError({ code: 'UNAUTHORIZED', message: 'Password is required' });
           }
@@ -641,65 +664,17 @@ export const userRouter = router({
       openapi: {
         method: 'POST',
         path: '/v1/user/login',
-        summary: 'user login',
-        description: 'user login, return user basic info and token',
+        summary: 'Legacy login disabled',
+        description: 'Disabled. Use /api/auth/login to establish an HttpOnly session.',
         tags: ['User']
       }
     })
-    .input(z.object({
-      name: z.string(),
-      password: z.string()
-    }))
-    .output(z.object({
-      id: z.number(),
-      name: z.string(),
-      nickname: z.string(),
-      role: z.string(),
-      token: z.string(),
-      image: z.string().nullable(),
-      loginType: z.string()
-    }))
-    .mutation(async ({ input }) => {
-      const { name, password } = input;
-
-      const user = await prisma.accounts.findFirst({
-        where: { name }
+    .input(z.object({ name: z.string(), password: z.string() }))
+    .output(z.never())
+    .mutation(async () => {
+      throw new TRPCError({
+        code: 'FORBIDDEN',
+        message: 'Legacy login is disabled; use /api/auth/login',
       });
-
-      if (!user) {
-        throw new TRPCError({
-          code: 'NOT_FOUND',
-          message: 'user not found'
-        });
-      }
-
-      const isPasswordValid = await verifyPassword(password, user.password ?? '');
-      if (!isPasswordValid) {
-        throw new TRPCError({
-          code: 'UNAUTHORIZED',
-          message: 'password is incorrect'
-        });
-      }
-
-      const token = await generateApiToken({
-        id: user.id,
-        name: user.name ?? '',
-        role: user.role
-      });
-
-      await prisma.accounts.update({
-        where: { id: user.id },
-        data: { apiToken: token }
-      });
-
-      return {
-        id: user.id,
-        name: user.name ?? '',
-        nickname: user.nickname ?? '',
-        role: user.role,
-        token: token,
-        image: user.image,
-        loginType: user.loginType ?? ''
-      };
     }),
 })

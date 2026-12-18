@@ -74,8 +74,7 @@ export const BlinkoShareDialog = observer(({ defaultSettings }: ShareDialogProps
   // Blinko avatar images are relative paths that need the endpoint + auth token to load.
   const avatarSrc = (image?: string | null) => {
     if (!image) return undefined;
-    const token = RootStore.Get(UserStore).tokenData.value?.token;
-    return getBlinkoEndpoint(image + (token ? `?token=${token}` : ''));
+    return getBlinkoEndpoint(image);
   };
 
   const store = RootStore.Local(() => ({

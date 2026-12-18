@@ -443,9 +443,6 @@ export const useEditorInit = (
               : (detail || t('upload-failed'));
           RootStore.Get(ToastPlugin).error(friendly);
         },
-        headers: {
-          'Authorization': `Bearer ${RootStore.Get(UserStore).token}`
-        },
         withCredentials: true,
         max: 1024 * 1024 * 1000,
         fieldName: 'file',

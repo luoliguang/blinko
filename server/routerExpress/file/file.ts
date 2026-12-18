@@ -10,6 +10,10 @@ import { prisma } from '../../prisma';
 import { getTokenFromRequest } from '../../lib/helper';
 import { FileService } from '../../lib/files';
 
+import { canReadFile, uploadedFileHeaders } from '../../lib/fileAccessPolicy';
+import { validAttachmentShareToken } from '../../lib/attachmentShare';
+import { canDownloadExport } from '../../lib/exportDownload';
+
 const router = express.Router();
 const STREAM_THRESHOLD = 5 * 1024 * 1024;
 const IMAGE_PROCESSING_TIMEOUT = 30000;
@@ -98,8 +102,9 @@ router.get(/.*/, async (req, res) => {
     const allowTemp = fullPath.includes('temp/');
     filePath = FileService.validateAndResolvePath(fullPath, UPLOAD_FILE_PATH, allowTemp);
     
-    // For temp/ paths, require authentication
-    if (allowTemp && !token) {
+    // Temp exports require both the requesting account and a scoped grant.
+    if (allowTemp && token?.role !== 'superadmin' &&
+        !await canDownloadExport(fullPath, token?.id, req.query.exportToken)) {
       return res.status(401).json({ error: "Unauthorized" });
     }
   } catch (error: any) {
@@ -129,43 +134,20 @@ router.get(/.*/, async (req, res) => {
         include: {
           note: {
             select: {
-              isShare: true,
-              accountId: true
+              id: true, isShare: true, accountId: true, isRecycle: true,
+              sharePassword: true, shareExpiryDate: true, shareEncryptedUrl: true,
+              shareMaxView: true, shareViewCount: true,
+                internalShares: {
+                  where: { accountId: Number(token?.id) || -1 },
+                  select: { accountId: true }
+                }
             }
           }
         }
       });
-      const requesterId = token ? Number(token.id) : null;
-
-      if (myFile) {
-        const isPublic = !!myFile.note?.isShare;
-        // noteId null = avatars and not-yet-attached uploads. Avatars are shown on
-        // public pages (plaza, comments), so these are treated as publicly readable.
-        const isUnattached = myFile.noteId == null;
-        if (isPublic || isUnattached) {
-          // Anyone can view, including unauthenticated visitors.
-        } else if (requesterId == null) {
-          return res.status(401).json({ error: "Unauthorized" });
-        } else {
-          const isOwner = requesterId === myFile.accountId || requesterId === myFile.note?.accountId;
-          let isInternalRecipient = false;
-          if (!isOwner && myFile.noteId != null) {
-            const share = await prisma.noteInternalShare.findFirst({
-              where: { noteId: myFile.noteId, accountId: requesterId },
-              select: { id: true },
-            });
-            isInternalRecipient = !!share;
-          }
-          if (!isOwner && !isInternalRecipient) {
-            return res.status(401).json({ error: "Unauthorized" });
-          }
-        }
-      } else {
-        // No attachment record for this path (orphan file on disk): require authentication.
-        if (!token) {
-          return res.status(401).json({ error: "Unauthorized" });
-        }
-      }
+      if (!myFile) return res.status(404).json({ error: 'File not found' });
+      const grant = await validAttachmentShareToken(req.query.shareToken, myFile.note);
+      if (!canReadFile(myFile, token, grant)) return res.status(token ? 403 : 401).json({ error: 'Unauthorized' });
     } catch (error) {
       console.error('Error checking file permissions:', error);
       return res.status(500).json({ error: "Error checking file permissions" });
@@ -175,6 +157,8 @@ router.get(/.*/, async (req, res) => {
   if (fullPath.endsWith('.bko') && token?.role !== 'superadmin') {
     return res.status(401).json({ error: "Only superadmin can access" });
   }
+
+  res.set(uploadedFileHeaders(fullPath, mime.lookup(filePath) || 'application/octet-stream', isDownload));
 
   // filePath is already validated and resolved by FileService.validateAndResolvePath
 
@@ -209,7 +193,7 @@ router.get(/.*/, async (req, res) => {
         clearTimeout(processingTimeout);
         res.set({
           "Content-Type": mime.lookup(filePath) || "image/jpeg",
-          "Cache-Control": "public, max-age=31536000",
+          "Cache-Control": "private, no-store",
           "Content-Disposition": `inline; filename="${safeFilename}"`
         });
         return res.send(thumbnail);
@@ -243,10 +227,9 @@ router.get(/.*/, async (req, res) => {
     const forceAttachment = isDownload || RISKY_INLINE_TYPE.test(contentType);
 
     res.set({
-      "Content-Type": contentType,
+      "Content-Type": uploadedFileHeaders(fullPath, contentType, isDownload)['Content-Type'],
       "ETag": etag,
-      "Cache-Control": "public, max-age=3600",
-      "X-Content-Type-Options": "nosniff"
+      "Cache-Control": "private, no-store"
     });
 
     if (forceAttachment) {
