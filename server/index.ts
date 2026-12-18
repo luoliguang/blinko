@@ -121,7 +121,7 @@ if (process.env.NODE_ENV === 'production') {
 
 // Global error handler
 const errorHandler = (err: any, req: express.Request, res: express.Response, next: express.NextFunction) => {
-  console.error('express error:', err);
+  console.error('express error:', err?.message || 'unknown');
   res.status(500).json({
     error: {
       message: 'Internal Server Error',

@@ -350,8 +350,8 @@ export const aiRouter = router({
           model: modelKey
         };
       } catch (error) {
-        console.error("Connection test failed:", error);
-        throw new Error(`Connection test failed: ${error?.message || "Unknown error"}`);
+        console.error("Connection test failed");
+        throw new TRPCError({ code: 'BAD_REQUEST', message: 'Connection test failed' });
       }
     }),
 
@@ -738,11 +738,8 @@ export const aiRouter = router({
 
         return modelList;
       } catch (error: any) {
-        console.error('Error fetching provider models:', error);
-        throw new TRPCError({
-          code: 'INTERNAL_SERVER_ERROR',
-          message: `Failed to fetch models: ${error?.message || 'Unknown error'}`
-        });
+        console.error('Error fetching provider models');
+        throw new TRPCError({ code: 'BAD_REQUEST', message: 'Failed to fetch models' });
       }
     }),
 })
