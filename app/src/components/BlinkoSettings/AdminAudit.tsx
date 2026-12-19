@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '@/lib/trpc';
 import { Icon } from '@/components/Common/Iconify/icons';
-import { EmptyState, ErrorNotice, fmtTime, Pagination, useLabel } from './adminShared';
+import { EmptyState, ErrorNotice, fmtTime, AdminSelect, AdminTabProps, useAdminRefresh, Pagination, useLabel } from './adminShared';
 
 type AuditOutput = Awaited<ReturnType<typeof api.operations.audit.query>>;
 
@@ -22,12 +22,13 @@ const actions = [
   { value: 'risk.resolve', zh: '处理风险', en: 'Resolve risk' },
 ];
 
-export function AdminAudit() {
+export function AdminAudit({ active, revision }: AdminTabProps) {
   const L = useLabel();
   const [searchInput, setSearchInput] = useState('');
   const [search, setSearch] = useState('');
   const [action, setAction] = useState('');
   const [page, setPage] = useState(1);
+  const [size, setSize] = useState(20);
   const [data, setData] = useState<AuditOutput | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -44,21 +45,24 @@ export function AdminAudit() {
     setLoading(true);
     setError('');
     try {
-      const result = await api.operations.audit.query({ page, size: 20, search: search || undefined, action: action || undefined });
-      if (current === requestId.current) setData(result);
+      const result = await api.operations.audit.query({ page, size, search: search || undefined, action: action || undefined });
+      if (current === requestId.current) {
+        setData(result);
+        setPage(Math.min(page, Math.max(1, Math.ceil(result.total / size))));
+      }
     } catch (err: any) {
       if (current === requestId.current) setError(err?.message || L('加载审计记录失败', 'Failed to load audit log'));
     } finally {
       if (current === requestId.current) setLoading(false);
     }
-  }, [page, search, action, L]);
+  }, [page, size, search, action, L]);
 
   useEffect(() => {
-    const timer = setTimeout(() => { setSearch(searchInput.trim()); setPage(1); }, 300);
+    const timer = setTimeout(() => { if (searchInput.trim() !== search) { setSearch(searchInput.trim()); setPage(1); } }, 300);
     return () => clearTimeout(timer);
-  }, [searchInput]);
+  }, [searchInput, search]);
 
-  useEffect(() => { load(); }, [load]);
+  useAdminRefresh(load, active, revision);
 
   const toggle = (id: number) => {
     setExpanded(prev => {
@@ -75,9 +79,7 @@ export function AdminAudit() {
           <Icon icon="tabler:search" width="15" className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-default-400" />
           <input className="admin-input !pl-8" value={searchInput} onChange={event => setSearchInput(event.target.value)} placeholder={L('搜索操作对象、原因或类型', 'Search target, reason or action')} />
         </div>
-        <select className="admin-input !w-auto" value={action} onChange={event => { setAction(event.target.value); setPage(1); }} aria-label={L('操作类型', 'Action type')}>
-          {actions.map(item => <option key={item.value} value={item.value}>{L(item.zh, item.en)}</option>)}
-        </select>
+        <AdminSelect label={L('操作类型', 'Action type')} value={action} options={actions.map(item => ({ value: item.value, label: L(item.zh, item.en) }))} onChange={value => { setAction(value); setPage(1); }} />
       </div>
 
       <ErrorNotice message={error} onRetry={load} />
@@ -122,7 +124,7 @@ export function AdminAudit() {
           {!loading && data?.items.length === 0 && <EmptyState text={L('没有符合条件的审计记录', 'No audit records match these filters')} />}
         </div>
       )}
-      {data && <Pagination page={page} size={20} total={data.total} onChange={setPage} />}
+      {data && <Pagination page={page} size={size} total={data.total} onChange={setPage} disabled={loading} onSizeChange={next => { setSize(next); setPage(1); }} />}
     </div>
   );
 }

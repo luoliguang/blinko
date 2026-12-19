@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '@/lib/trpc';
 import { RootStore } from '@/store';
 import { ToastPlugin } from '@/store/module/Toast/Toast';
-import { ConfirmDialog, EmptyState, ErrorNotice, fmtTime, Pagination, StatusDot, useLabel } from './adminShared';
+import { ConfirmDialog, EmptyState, ErrorNotice, fmtTime, AdminSelect, AdminTabProps, useAdminRefresh, Pagination, StatusDot, useLabel } from './adminShared';
 
 type RisksOutput = Awaited<ReturnType<typeof api.operations.risks.query>>;
 type RiskItem = RisksOutput['items'][number];
@@ -17,12 +17,13 @@ const kinds = [
   { value: 'manual', zh: '人工标记', en: 'Manual flag' },
 ];
 
-export function AdminRisks({ onViewUser }: { onViewUser: (id: number) => void }) {
+export function AdminRisks({ active, revision, onChanged, onViewUser }: AdminTabProps & { onViewUser: (id: number) => void }) {
   const L = useLabel();
   const toast = RootStore.Get(ToastPlugin);
   const [resolved, setResolved] = useState(false);
   const [kind, setKind] = useState('');
   const [page, setPage] = useState(1);
+  const [size, setSize] = useState(20);
   const [data, setData] = useState<RisksOutput | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -39,16 +40,19 @@ export function AdminRisks({ onViewUser }: { onViewUser: (id: number) => void })
     setLoading(true);
     setError('');
     try {
-      const result = await api.operations.risks.query({ page, size: 20, resolved, kind: kind || undefined });
-      if (current === requestId.current) setData(result);
+      const result = await api.operations.risks.query({ page, size, resolved, kind: kind || undefined });
+      if (current === requestId.current) {
+        setData(result);
+        setPage(Math.min(page, Math.max(1, Math.ceil(result.total / size))));
+      }
     } catch (err: any) {
       if (current === requestId.current) setError(err?.message || L('加载风险事件失败', 'Failed to load risk events'));
     } finally {
       if (current === requestId.current) setLoading(false);
     }
-  }, [page, resolved, kind, L]);
+  }, [page, size, resolved, kind, L]);
 
-  useEffect(() => { load(); }, [load]);
+  useAdminRefresh(load, active, revision);
 
   return (
     <div className="overflow-hidden rounded-lg border border-divider">
@@ -57,9 +61,7 @@ export function AdminRisks({ onViewUser }: { onViewUser: (id: number) => void })
           <button className={`rounded px-2.5 py-1 text-xs transition-colors ${!resolved ? 'bg-default-100 font-medium text-foreground' : 'text-default-500 hover:text-foreground'}`} onClick={() => { setResolved(false); setPage(1); }}>{L('待处理', 'Open')}</button>
           <button className={`rounded px-2.5 py-1 text-xs transition-colors ${resolved ? 'bg-default-100 font-medium text-foreground' : 'text-default-500 hover:text-foreground'}`} onClick={() => { setResolved(true); setPage(1); }}>{L('已处理', 'Resolved')}</button>
         </div>
-        <select className="admin-input !w-auto" value={kind} onChange={event => { setKind(event.target.value); setPage(1); }} aria-label={L('事件类型', 'Event type')}>
-          {kinds.map(item => <option key={item.value} value={item.value}>{L(item.zh, item.en)}</option>)}
-        </select>
+        <AdminSelect label={L('事件类型', 'Event type')} value={kind} options={kinds.map(item => ({ value: item.value, label: L(item.zh, item.en) }))} onChange={value => { setKind(value); setPage(1); }} />
       </div>
 
       <ErrorNotice message={error} onRetry={load} />
@@ -114,7 +116,7 @@ export function AdminRisks({ onViewUser }: { onViewUser: (id: number) => void })
           {!loading && data?.items.length === 0 && <EmptyState text={resolved ? L('没有已处理的风险事件', 'No resolved risk events') : L('当前没有待处理的风险事件', 'No open risk events')} />}
         </div>
       )}
-      {data && <Pagination page={page} size={20} total={data.total} onChange={setPage} />}
+      {data && <Pagination page={page} size={size} total={data.total} onChange={setPage} disabled={loading} onSizeChange={next => { setSize(next); setPage(1); }} />}
 
       <ConfirmDialog
         open={!!resolving}
@@ -126,6 +128,7 @@ export function AdminRisks({ onViewUser }: { onViewUser: (id: number) => void })
           if (!resolving) return;
           await api.operations.resolve.mutate({ id: resolving.id, reason });
           toast.success(L('风险事件已处理', 'Risk event resolved'));
+          onChanged();
           await load();
         }}
       />

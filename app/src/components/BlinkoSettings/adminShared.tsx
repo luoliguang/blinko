@@ -1,4 +1,6 @@
-import { ReactNode, useCallback, useEffect, useState } from 'react';
+import { ReactNode, useCallback, useEffect, useRef, useState } from 'react';
+import { Button, Dropdown, DropdownTrigger, DropdownMenu, DropdownItem } from '@heroui/react';
+import { useReducedMotion } from 'framer-motion';
 import { createPortal } from 'react-dom';
 import dayjs from 'dayjs';
 import { useTranslation } from 'react-i18next';
@@ -12,16 +14,55 @@ export function useLabel() {
   return useCallback((zh: string, en: string) => language?.toLowerCase().startsWith('zh') ? zh : en, [language]);
 }
 
-export function Pagination({ page, size, total, onChange }: { page: number; size: number; total: number; onChange: (page: number) => void }) {
+export type AdminTabProps = { active: boolean; revision: number; onChanged: () => void };
+
+export function useAdminRefresh(load: () => Promise<void>, active: boolean, revision: number) {
+  const last = useRef<{ load: typeof load; revision: number } | null>(null);
+  useEffect(() => {
+    if (!active || (last.current?.load === load && last.current.revision === revision)) return;
+    last.current = { load, revision };
+    void load();
+  }, [load, active, revision]);
+}
+
+export function AdminSelect<T extends string>({ label, value, options, onChange, disabled }: {
+  label: string;
+  value: T;
+  options: { value: T; label: string }[];
+  onChange: (value: T) => void;
+  disabled?: boolean;
+}) {
+  const reducedMotion = useReducedMotion();
+  return (
+    <Dropdown placement="bottom-start" disableAnimation={!!reducedMotion} classNames={{ content: 'min-w-[120px] rounded-xl border border-divider bg-content1 p-1 shadow-lg' }}>
+      <DropdownTrigger>
+        <Button size="sm" variant="bordered" isDisabled={disabled} aria-label={label} className="h-8 min-w-0 gap-2 rounded-lg border border-divider bg-content2 px-2.5 text-sm font-normal text-foreground transition-colors data-[hover=true]:bg-default-100" endContent={<Icon icon="tabler:chevron-down" width="14" className="admin-chevron shrink-0 text-default-500" />}>
+          {options.find(option => option.value === value)?.label}
+        </Button>
+      </DropdownTrigger>
+      <DropdownMenu aria-label={label} selectionMode="single" disallowEmptySelection selectedKeys={[`option-${value}`]} onAction={key => {
+        const option = options.find(option => `option-${option.value}` === key);
+        if (option) onChange(option.value);
+      }} itemClasses={{ base: 'rounded-md px-2 py-2 text-foreground data-[hover=true]:bg-default-100 data-[focus=true]:bg-default-100' }}>
+        {options.map(option => <DropdownItem key={`option-${option.value}`}>{option.label}</DropdownItem>)}
+      </DropdownMenu>
+    </Dropdown>
+  );
+}
+
+export function Pagination({ page, size, total, onChange, onSizeChange, disabled }: { page: number; size: number; total: number; onChange: (page: number) => void; onSizeChange: (size: number) => void; disabled?: boolean }) {
   const L = useLabel();
   const pages = Math.max(1, Math.ceil(total / size));
   return (
-    <div className="flex items-center justify-between gap-3 px-3 py-2 text-xs text-default-500">
-      <span>{L(`共 ${total} 条`, `${total} total`)}</span>
+    <div className="flex flex-wrap items-center justify-between gap-3 border-t border-divider px-3 py-2 text-xs text-default-500">
+      <div className="flex items-center gap-3">
+        <span>{L(`共 ${total} 条`, `${total} total`)}</span>
+        <AdminSelect label={L('每页数量', 'Rows per page')} value={String(size)} options={[10, 20, 50, 100].map(n => ({ value: String(n), label: L(`${n} 条/页`, `${n} / page`) }))} onChange={value => onSizeChange(Number(value))} disabled={disabled} />
+      </div>
       <div className="flex items-center gap-2">
-        <button className="admin-btn" disabled={page <= 1} onClick={() => onChange(page - 1)}>{L('上一页', 'Previous')}</button>
+        <button className="admin-btn" disabled={disabled || page <= 1} onClick={() => onChange(page - 1)}>{L('上一页', 'Previous')}</button>
         <span className="tabular-nums">{page} / {pages}</span>
-        <button className="admin-btn" disabled={page >= pages} onClick={() => onChange(page + 1)}>{L('下一页', 'Next')}</button>
+        <button className="admin-btn" disabled={disabled || page >= pages} onClick={() => onChange(page + 1)}>{L('下一页', 'Next')}</button>
       </div>
     </div>
   );
@@ -73,10 +114,14 @@ export function ConfirmDialog({
     setConfirmation('');
     setError('');
     setLoading(false);
-    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape' && !loading) onClose(); };
+  }, [open]);
+
+  useEffect(() => {
+    if (!open || loading) return;
+    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') onClose(); };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [open]);
+  }, [open, loading, onClose]);
 
   if (!open) return null;
 

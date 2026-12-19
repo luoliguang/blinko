@@ -5,7 +5,7 @@ import { RootStore } from '@/store';
 import { UserStore } from '@/store/user';
 import { ToastPlugin } from '@/store/module/Toast/Toast';
 import { Icon } from '@/components/Common/Iconify/icons';
-import { ConfirmDialog, EmptyState, ErrorNotice, fmtTime, Pagination, StatusDot, useLabel } from './adminShared';
+import { AdminSelect, AdminTabProps, useAdminRefresh, ConfirmDialog, EmptyState, ErrorNotice, fmtTime, Pagination, StatusDot, useLabel } from './adminShared';
 
 type AccountsOutput = Awaited<ReturnType<typeof api.operations.accounts.query>>;
 type AccountItem = AccountsOutput['items'][number];
@@ -24,6 +24,11 @@ type AccountAction = 'disable' | 'enable' | 'logout' | 'delete';
 const sourceLabel = (source: string, L: (zh: string, en: string) => string) => ({
   web: L('网页注册', 'Web'), app: L('客户端', 'App'), api: L('接口创建', 'API'), admin: L('管理员创建', 'Admin'), setup: L('初始化', 'Setup'),
 }[source] ?? (source === 'unknown' ? L('未记录', 'Unknown') : source));
+
+function LastActive({ value }: { value?: string | Date | null }) {
+  const L = useLabel();
+  return value ? <>{fmtTime(value)}</> : <span className="text-default-400" title={L('尚无活跃记录，下次登录或认证请求后将记录时间。', 'Activity will be recorded on the next login or authenticated request.')}>{L('未记录', 'Not recorded')}</span>;
+}
 
 function UserFormDialog({ open, account, onClose, onSaved }: {
   open: boolean;
@@ -127,7 +132,7 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
   );
 }
 
-function AccountDetailView({ id, onBack, onRefreshList, onViewContent }: { id: number; onBack: () => void; onRefreshList: () => void; onViewContent: (accountId: number) => void }) {
+function AccountDetailView({ active, revision, id, onBack, onRefreshList, onViewContent }: Pick<AdminTabProps, 'active' | 'revision'> & { id: number; onBack: () => void; onRefreshList: () => void; onViewContent: (accountId: number) => void }) {
   const L = useLabel();
   const toast = RootStore.Get(ToastPlugin);
   const [detail, setDetail] = useState<AccountDetail | null>(null);
@@ -159,7 +164,7 @@ function AccountDetailView({ id, onBack, onRefreshList, onViewContent }: { id: n
     }
   }, [id, L]);
 
-  useEffect(() => { load(); }, [load]);
+  useAdminRefresh(load, active, revision);
 
   const refresh = async () => {
     await load();
@@ -260,7 +265,7 @@ function AccountDetailView({ id, onBack, onRefreshList, onViewContent }: { id: n
         <Field label={L('注册来源', 'Source')}>{sourceLabel(detail.registrationSource, L)}</Field>
         <Field label={L('首次登录', 'First sign-in')}>{fmtTime(detail.firstLoginAt)}</Field>
         <Field label={L('最近登录', 'Last sign-in')}>{fmtTime(detail.lastLoginAt)}</Field>
-        <Field label={L('最后活跃', 'Last active')}>{fmtTime(detail.lastActiveAt)}</Field>
+        <Field label={L('最后活跃', 'Last active')}><LastActive value={detail.lastActiveAt} /></Field>
         <Field label={L('笔记总数', 'Notes')}>{detail._count.notes}</Field>
         <Field label={L('登录方式', 'Auth method')}>{detail.loginType || 'password'}</Field>
         <Field label={L('待处理风险', 'Open risks')}>{detail.riskEvents.open} / {detail.riskEvents.total}</Field>
@@ -294,10 +299,7 @@ function AccountDetailView({ id, onBack, onRefreshList, onViewContent }: { id: n
               <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
                 <label className="flex items-center gap-2 text-sm">
                   <span className="text-default-500">{L('角色', 'Role')}</span>
-                  <select className="admin-input !w-auto" value={role} onChange={event => setRole(event.target.value as 'user' | 'superadmin')}>
-                    <option value="user">{L('普通用户', 'User')}</option>
-                    <option value="superadmin">{L('超级管理员', 'Super admin')}</option>
-                  </select>
+                  <AdminSelect label={L('角色', 'Role')} value={role} options={[{ value: 'user', label: L('普通用户', 'User') }, { value: 'superadmin', label: L('超级管理员', 'Super admin') }]} onChange={setRole} />
                 </label>
                 <label className="flex cursor-pointer items-center gap-2 text-sm"><input type="checkbox" checked={canPublish} onChange={event => setCanPublish(event.target.checked)} />{L('发布内容', 'Publish')}</label>
                 <label className="flex cursor-pointer items-center gap-2 text-sm"><input type="checkbox" checked={canComment} onChange={event => setCanComment(event.target.checked)} />{L('发表评论', 'Comment')}</label>
@@ -351,39 +353,47 @@ function AccountDetailView({ id, onBack, onRefreshList, onViewContent }: { id: n
   );
 }
 
-export function AdminUsers({ focusAccountId, onConsumeFocus, onViewContent }: { focusAccountId?: number | null; onConsumeFocus: () => void; onViewContent: (accountId: number) => void }) {
+export function AdminUsers({ active, revision, onChanged, focusAccountId, onConsumeFocus, onViewContent }: AdminTabProps & { focusAccountId?: number | null; onConsumeFocus: () => void; onViewContent: (accountId: number) => void }) {
   const L = useLabel();
   const [searchInput, setSearchInput] = useState('');
-  const [query, setQuery] = useState<AccountQuery>({ search: '', status: 'all', sort: 'createdAt', direction: 'desc', page: 1, size: 20 });
+  const [query, setQuery] = useState<AccountQuery>({ search: '', status: 'active', sort: 'createdAt', direction: 'desc', page: 1, size: 20 });
   const [data, setData] = useState<AccountsOutput | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
+  const toast = RootStore.Get(ToastPlugin);
+  const [selected, setSelected] = useState<Set<number>>(new Set());
+  const [batch, setBatch] = useState<{ action: 'disable' | 'delete'; ids: number[] } | null>(null);
   const requestId = useRef(0);
 
-  const load = useCallback(async (next: AccountQuery) => {
+  const load = useCallback(async () => {
     const current = ++requestId.current;
     setLoading(true);
     setError('');
+    setSelected(new Set());
     try {
-      const result = await api.operations.accounts.query(next);
-      if (current === requestId.current) setData(result);
+      const result = await api.operations.accounts.query(query);
+      if (current === requestId.current) {
+        setData(result);
+        const page = Math.min(query.page, Math.max(1, Math.ceil(result.total / query.size)));
+        if (page !== query.page) setQuery(prev => ({ ...prev, page }));
+      }
     } catch (err: any) {
       if (current === requestId.current) setError(err?.message || L('加载用户失败', 'Failed to load users'));
     } finally {
       if (current === requestId.current) setLoading(false);
     }
-  }, [L]);
+  }, [L, query]);
 
   useEffect(() => {
     const timer = setTimeout(() => {
-      setQuery(prev => ({ ...prev, search: searchInput.trim(), page: 1 }));
+      setQuery(prev => prev.search === searchInput.trim() ? prev : ({ ...prev, search: searchInput.trim(), page: 1 }));
     }, 300);
     return () => clearTimeout(timer);
   }, [searchInput]);
 
-  useEffect(() => { if (!selectedId) load(query); }, [query, selectedId, load]);
+  useAdminRefresh(load, active && !selectedId, revision);
 
   useEffect(() => {
     if (focusAccountId) {
@@ -393,10 +403,21 @@ export function AdminUsers({ focusAccountId, onConsumeFocus, onViewContent }: { 
   }, [focusAccountId]);
 
   if (selectedId) {
-    return <AccountDetailView id={selectedId} onBack={() => setSelectedId(null)} onRefreshList={() => load(query)} onViewContent={onViewContent} />;
+    return <AccountDetailView key={selectedId} active={active} revision={revision} id={selectedId} onBack={() => setSelectedId(null)} onRefreshList={() => { onChanged(); void load(); }} onViewContent={onViewContent} />;
   }
 
-  const updateQuery = (patch: Partial<AccountQuery>) => setQuery(prev => ({ ...prev, ...patch, page: patch.page ?? 1 }));
+  const updateQuery = (patch: Partial<AccountQuery>) => {
+    setSelected(new Set());
+    setQuery(prev => ({ ...prev, ...patch, page: patch.page ?? 1 }));
+  };
+  const selectable = (item: AccountItem) => item.role === 'user' && !item.deletedAt && String(item.id) !== String(RootStore.Get(UserStore).id);
+  const eligible = data?.items.filter(selectable) ?? [];
+  const selectedItems = eligible.filter(item => selected.has(item.id));
+  const allSelected = eligible.length > 0 && selectedItems.length === eligible.length;
+  const busy = loading || !!error;
+  const disableIds = selectedItems.filter(item => !item.disabledAt).map(item => item.id);
+  const openBatch = (action: 'disable' | 'delete') => setBatch({ action, ids: action === 'disable' ? disableIds : selectedItems.map(item => item.id) });
+  const refresh = () => { onChanged(); void load(); };
 
   return (
     <div className="overflow-hidden rounded-lg border border-divider">
@@ -405,35 +426,44 @@ export function AdminUsers({ focusAccountId, onConsumeFocus, onViewContent }: { 
           <Icon icon="tabler:search" width="15" className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-default-400" />
           <input className="admin-input !pl-8" value={searchInput} onChange={event => setSearchInput(event.target.value)} placeholder={L('搜索用户名、昵称或 ID', 'Search name, nickname or ID')} />
         </div>
-        <select className="admin-input !w-auto" value={query.status} onChange={event => updateQuery({ status: event.target.value as AccountQuery['status'] })} aria-label={L('账号状态', 'Status')}>
-          <option value="all">{L('全部状态', 'All statuses')}</option>
-          <option value="active">{L('正常', 'Active')}</option>
-          <option value="disabled">{L('已停用', 'Disabled')}</option>
-          <option value="deleted">{L('已删除', 'Deleted')}</option>
-        </select>
-        <select className="admin-input !w-auto" value={query.role || ''} onChange={event => updateQuery({ role: (event.target.value || undefined) as AccountQuery['role'] })} aria-label={L('角色', 'Role')}>
-          <option value="">{L('全部角色', 'All roles')}</option>
-          <option value="user">{L('普通用户', 'User')}</option>
-          <option value="superadmin">{L('超级管理员', 'Super admin')}</option>
-        </select>
-        <select className="admin-input !w-auto" value={query.sort} onChange={event => updateQuery({ sort: event.target.value as AccountQuery['sort'] })} aria-label={L('排序字段', 'Sort by')}>
-          <option value="createdAt">{L('注册时间', 'Registered')}</option>
-          <option value="lastActiveAt">{L('最后活跃', 'Last active')}</option>
-          <option value="notes">{L('笔记数量', 'Notes')}</option>
-          <option value="name">{L('用户名', 'Username')}</option>
-        </select>
+        <AdminSelect label={L('账号状态', 'Status')} value={query.status} onChange={status => updateQuery({ status })} options={[
+          { value: 'active', label: L('正常用户', 'Active users') },
+          { value: 'disabled', label: L('已停用', 'Disabled') },
+          { value: 'deleted', label: L('已删除', 'Deleted') },
+          { value: 'all', label: L('全部状态', 'All statuses') },
+        ]} />
+        <AdminSelect label={L('角色', 'Role')} value={query.role || ''} onChange={role => updateQuery({ role: role || undefined })} options={[
+          { value: '', label: L('全部角色', 'All roles') },
+          { value: 'user', label: L('普通用户', 'User') },
+          { value: 'superadmin', label: L('超级管理员', 'Super admin') },
+        ]} />
+        <AdminSelect label={L('排序字段', 'Sort by')} value={query.sort} onChange={sort => updateQuery({ sort })} options={[
+          { value: 'createdAt', label: L('注册时间', 'Registered') },
+          { value: 'lastActiveAt', label: L('最后活跃', 'Last active') },
+          { value: 'notes', label: L('笔记数量', 'Notes') },
+          { value: 'name', label: L('用户名', 'Username') },
+        ]} />
         <button className="admin-btn" onClick={() => updateQuery({ direction: query.direction === 'desc' ? 'asc' : 'desc' })} aria-label={L('切换排序方向', 'Toggle direction')}>
           <Icon icon={query.direction === 'desc' ? 'tabler:sort-descending' : 'tabler:sort-ascending'} width="15" />
         </button>
         <button className="admin-btn admin-btn-primary" onClick={() => setCreateOpen(true)}><Icon icon="tabler:user-plus" width="15" />{L('创建账号', 'Create account')}</button>
       </div>
 
-      <ErrorNotice message={error} onRetry={() => load(query)} />
+      {selectedItems.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2 border-b border-divider bg-primary/5 px-3 py-2">
+          <span className="mr-1 text-xs text-default-600">{L(`本页已选 ${selectedItems.length} 人`, `${selectedItems.length} selected on this page`)}</span>
+          <button className="admin-btn" disabled={busy || disableIds.length === 0} onClick={() => openBatch('disable')}><Icon icon="tabler:ban" width="14" />{L(`停用 (${disableIds.length})`, `Disable (${disableIds.length})`)}</button>
+          <button className="admin-btn admin-btn-danger" disabled={busy} onClick={() => openBatch('delete')}><Icon icon="tabler:trash" width="14" />{L('批量删除', 'Delete selected')}</button>
+          <button className="admin-btn !border-transparent !bg-transparent" onClick={() => setSelected(new Set())}>{L('取消选择', 'Clear')}</button>
+        </div>
+      )}
+      <ErrorNotice message={error} onRetry={load} />
       {loading && !data ? <EmptyState text={L('正在加载…', 'Loading…')} /> : (
         <div className={`overflow-x-auto transition-opacity ${loading ? 'opacity-60' : ''}`}>
           <table className="w-full min-w-[690px] border-collapse">
             <thead className="bg-default-50/60">
               <tr>
+                <th className="admin-th w-8 !pr-0"><input type="checkbox" className="admin-checkbox" aria-label={L('全选本页可操作用户', 'Select eligible users on this page')} disabled={busy || !eligible.length} checked={allSelected} ref={input => { if (input) input.indeterminate = selectedItems.length > 0 && !allSelected; }} onChange={() => setSelected(allSelected ? new Set() : new Set(eligible.map(item => item.id)))} /></th>
                 <th className="admin-th">{L('用户', 'User')}</th>
                 <th className="admin-th">{L('状态', 'Status')}</th>
                 <th className="admin-th">{L('注册时间', 'Registered')}</th>
@@ -447,7 +477,8 @@ export function AdminUsers({ focusAccountId, onConsumeFocus, onViewContent }: { 
               {data?.items.map(item => {
                 const deleted = !!item.deletedAt;
                 return (
-                  <tr key={item.id} className="transition-colors hover:bg-default-50">
+                  <tr key={item.id} className={`transition-colors ${selected.has(item.id) ? 'bg-primary/5' : 'hover:bg-default-50'}`}>
+                    <td className="admin-td !pr-0"><input type="checkbox" className="admin-checkbox" checked={selected.has(item.id)} disabled={busy || !selectable(item)} aria-label={L(`选择 ${item.name}`, `Select ${item.name}`)} onChange={event => setSelected(prev => { const next = new Set(prev); if (event.target.checked) next.add(item.id); else next.delete(item.id); return next; })} /></td>
                     <td className="admin-td">
                       <div className="flex items-center gap-2.5">
                         <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-default-100 text-xs font-medium uppercase text-default-600">{(item.nickname || item.name || '?').slice(0, 1)}</span>
@@ -463,9 +494,9 @@ export function AdminUsers({ focusAccountId, onConsumeFocus, onViewContent }: { 
                     <td className="admin-td">{deleted ? <StatusDot tone="danger" label={L('已删除', 'Deleted')} /> : item.disabledAt ? <StatusDot tone="warning" label={L('已停用', 'Disabled')} /> : <StatusDot tone="success" label={L('正常', 'Active')} />}</td>
                     <td className="admin-td whitespace-nowrap text-xs text-default-600">{fmtTime(item.createdAt)}</td>
                     <td className="admin-td whitespace-nowrap text-xs text-default-600">{sourceLabel(item.registrationSource, L)}</td>
-                    <td className="admin-td whitespace-nowrap text-xs text-default-600">{fmtTime(item.lastActiveAt)}</td>
+                    <td className="admin-td whitespace-nowrap text-xs text-default-600"><LastActive value={item.lastActiveAt} /></td>
                     <td className="admin-td text-right tabular-nums">{item._count.notes}</td>
-                    <td className="admin-td text-right"><button className="admin-btn" onClick={() => setSelectedId(item.id)}>{L('详情', 'Details')}</button></td>
+                    <td className="admin-td text-right"><button className="admin-btn" disabled={busy} onClick={() => { setSelected(new Set()); setSelectedId(item.id); }}>{L('详情', 'Details')}</button></td>
                   </tr>
                 );
               })}
@@ -474,9 +505,19 @@ export function AdminUsers({ focusAccountId, onConsumeFocus, onViewContent }: { 
           {!loading && data?.items.length === 0 && <EmptyState text={L('没有符合条件的账号', 'No accounts match these filters')} />}
         </div>
       )}
-      {data && <Pagination page={query.page} size={query.size} total={data.total} onChange={page => setQuery(prev => ({ ...prev, page }))} />}
+      {data && <Pagination page={query.page} size={query.size} total={data.total} onChange={page => updateQuery({ page })} onSizeChange={size => updateQuery({ size })} disabled={loading} />}
 
-      <UserFormDialog open={createOpen} onClose={() => setCreateOpen(false)} onSaved={() => load(query)} />
+      <UserFormDialog open={createOpen} onClose={() => setCreateOpen(false)} onSaved={refresh} />
+      <ConfirmDialog open={!!batch} title={batch?.action === 'delete' ? L(`删除 ${batch.ids.length} 个账号`, `Delete ${batch.ids.length} accounts`) : L(`停用 ${batch?.ids.length ?? 0} 个账号`, `Disable ${batch?.ids.length ?? 0} accounts`)}
+        description={batch?.action === 'delete' ? L('账号将标记为已删除，公开内容下线，保留数据用于审计。该操作无法在后台撤销。', 'Accounts are marked deleted, public content goes offline, and data is retained for audit. This cannot be undone in the console.') : L('所选正常账号将立即下线，暂停登录并隐藏公开内容。', 'Selected active accounts are signed out, prevented from signing in, and public content is hidden.')}
+        confirmLabel={batch?.action === 'delete' ? L('批量删除', 'Delete selected') : L('批量停用', 'Disable selected')} danger={batch?.action === 'delete'} requireConfirmation={batch?.action === 'delete' ? `DELETE ${batch.ids.length}` : undefined} onClose={() => setBatch(null)}
+        onConfirm={async (reason, confirmation) => {
+          if (!batch) return;
+          await api.operations.changeAccounts.mutate({ ...batch, reason, confirmation });
+          toast.success(L(`已处理 ${batch.ids.length} 个账号`, `${batch.ids.length} accounts updated`));
+          onChanged();
+          await load();
+        }} />
     </div>
   );
 }

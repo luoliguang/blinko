@@ -3,7 +3,7 @@ import { api } from '@/lib/trpc';
 import { RootStore } from '@/store';
 import { ToastPlugin } from '@/store/module/Toast/Toast';
 import { Icon } from '@/components/Common/Iconify/icons';
-import { ConfirmDialog, EmptyState, ErrorNotice, fmtTime, Pagination, StatusDot, useLabel } from './adminShared';
+import { ConfirmDialog, EmptyState, ErrorNotice, fmtTime, AdminTabProps, useAdminRefresh, Pagination, StatusDot, useLabel } from './adminShared';
 
 type NotesOutput = Awaited<ReturnType<typeof api.operations.notes.query>>;
 type NoteItem = NotesOutput['items'][number];
@@ -16,13 +16,14 @@ const stateOptions: { value: NoteState; zh: string; en: string }[] = [
   { value: 'deleted', zh: '已删除', en: 'Deleted' },
 ];
 
-export function AdminContent({ accountId, onClearAccount, onViewUser }: { accountId?: number | null; onClearAccount: () => void; onViewUser: (id: number) => void }) {
+export function AdminContent({ active, revision, onChanged, accountId, onClearAccount, onViewUser }: AdminTabProps & { accountId?: number | null; onClearAccount: () => void; onViewUser: (id: number) => void }) {
   const L = useLabel();
   const toast = RootStore.Get(ToastPlugin);
   const [state, setState] = useState<NoteState>('visible');
   const [searchInput, setSearchInput] = useState('');
   const [search, setSearch] = useState('');
   const [page, setPage] = useState(1);
+  const [size, setSize] = useState(20);
   const [data, setData] = useState<NotesOutput | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -35,25 +36,26 @@ export function AdminContent({ accountId, onClearAccount, onViewUser }: { accoun
     const current = ++requestId.current;
     setLoading(true);
     setError('');
+    setSelected(new Set());
     try {
-      const result = await api.operations.notes.query({ page, size: 20, state, accountId: accountId ?? undefined, search: search || undefined });
+      const result = await api.operations.notes.query({ page, size, state, accountId: accountId ?? undefined, search: search || undefined });
       if (current !== requestId.current) return;
       setData(result);
+      setPage(Math.min(page, Math.max(1, Math.ceil(result.total / size))));
       setSelected(new Set());
     } catch (err: any) {
       if (current === requestId.current) setError(err?.message || L('加载公开内容失败', 'Failed to load public notes'));
     } finally {
       if (current === requestId.current) setLoading(false);
     }
-  }, [page, state, accountId, search, L]);
+  }, [page, size, state, accountId, search, L]);
 
   useEffect(() => {
-    const timer = setTimeout(() => { setSearch(searchInput.trim()); setPage(1); }, 300);
+    const timer = setTimeout(() => { if (searchInput.trim() !== search) { setSearch(searchInput.trim()); setPage(1); } }, 300);
     return () => clearTimeout(timer);
-  }, [searchInput]);
+  }, [searchInput, search]);
 
-  useEffect(() => { setPage(1); setSelected(new Set()); }, [accountId]);
-  useEffect(() => { load(); }, [load]);
+  useAdminRefresh(load, active, revision);
 
   const openAction = (action: NoteAction, ids: number[], currentState: NoteState) => {
     const count = ids.length;
@@ -131,9 +133,9 @@ export function AdminContent({ accountId, onClearAccount, onViewUser }: { accoun
       {selectedIds.length > 0 && (
         <div className="flex flex-wrap items-center gap-2 border-b border-divider bg-primary/5 px-3 py-2">
           <span className="mr-1 text-xs text-default-600">{L(`已选择 ${selectedIds.length} 条`, `${selectedIds.length} selected`)}</span>
-          {state === 'visible' && <><button className="admin-btn" onClick={() => openAction('hide', selectedIds, state)}>{L('批量隐藏', 'Hide')}</button><button className="admin-btn admin-btn-danger" onClick={() => openAction('delete', selectedIds, state)}>{L('批量删除', 'Delete')}</button></>}
-          {state === 'hidden' && <><button className="admin-btn" onClick={() => openAction('restore', selectedIds, state)}>{L('批量恢复', 'Restore')}</button><button className="admin-btn admin-btn-danger" onClick={() => openAction('delete', selectedIds, state)}>{L('批量删除', 'Delete')}</button></>}
-          {state === 'deleted' && <><button className="admin-btn" onClick={() => openAction('restore', selectedIds, state)}>{L('批量恢复', 'Restore')}</button><button className="admin-btn admin-btn-danger" onClick={() => openAction('purge', selectedIds, state)}>{L('批量永久删除', 'Delete permanently')}</button></>}
+          {state === 'visible' && <><button className="admin-btn" disabled={loading || !!error} onClick={() => openAction('hide', selectedIds, state)}>{L('批量隐藏', 'Hide')}</button><button className="admin-btn admin-btn-danger" disabled={loading || !!error} onClick={() => openAction('delete', selectedIds, state)}>{L('批量删除', 'Delete')}</button></>}
+          {state === 'hidden' && <><button className="admin-btn" disabled={loading || !!error} onClick={() => openAction('restore', selectedIds, state)}>{L('批量恢复', 'Restore')}</button><button className="admin-btn admin-btn-danger" disabled={loading || !!error} onClick={() => openAction('delete', selectedIds, state)}>{L('批量删除', 'Delete')}</button></>}
+          {state === 'deleted' && <><button className="admin-btn" disabled={loading || !!error} onClick={() => openAction('restore', selectedIds, state)}>{L('批量恢复', 'Restore')}</button><button className="admin-btn admin-btn-danger" disabled={loading || !!error} onClick={() => openAction('purge', selectedIds, state)}>{L('批量永久删除', 'Delete permanently')}</button></>}
           <button className="admin-btn !border-transparent !bg-transparent" onClick={() => setSelected(new Set())}>{L('取消选择', 'Clear')}</button>
         </div>
       )}
@@ -145,7 +147,7 @@ export function AdminContent({ accountId, onClearAccount, onViewUser }: { accoun
             <thead className="bg-default-50/60">
               <tr>
                 <th className="admin-th w-8">
-                  <input type="checkbox" checked={allSelected} onChange={() => setSelected(allSelected ? new Set() : new Set(items.map(item => item.id)))} aria-label={L('全选本页', 'Select page')} />
+                  <input type="checkbox" disabled={loading || !!error} checked={allSelected} onChange={() => setSelected(allSelected ? new Set() : new Set(items.map(item => item.id)))} aria-label={L('全选本页', 'Select page')} />
                 </th>
                 <th className="admin-th">{L('公开笔记', 'Public note')}</th>
                 <th className="admin-th">{L('作者', 'Author')}</th>
@@ -159,7 +161,7 @@ export function AdminContent({ accountId, onClearAccount, onViewUser }: { accoun
                 const isOpen = expanded.has(item.id);
                 return (
                   <tr key={item.id} className="align-top transition-colors hover:bg-default-50/60">
-                    <td className="admin-td"><input type="checkbox" checked={selected.has(item.id)} onChange={() => toggleSelect(item.id)} aria-label={L(`选择笔记 #${item.id}`, `Select note #${item.id}`)} /></td>
+                    <td className="admin-td"><input type="checkbox" disabled={loading || !!error} checked={selected.has(item.id)} onChange={() => toggleSelect(item.id)} aria-label={L(`选择笔记 #${item.id}`, `Select note #${item.id}`)} /></td>
                     <td className="admin-td min-w-[320px] max-w-[520px]">
                       <div className={`whitespace-pre-wrap break-words text-sm leading-6 text-foreground ${isOpen ? '' : 'line-clamp-3'}`}>{item.content || L('（无正文）', '(Empty)')}</div>
                       <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-default-400">
@@ -179,9 +181,9 @@ export function AdminContent({ accountId, onClearAccount, onViewUser }: { accoun
                     </td>
                     <td className="admin-td whitespace-nowrap text-right">
                       <div className="inline-flex flex-wrap justify-end gap-1.5">
-                        {state === 'visible' && <><button className="admin-btn" onClick={() => openAction('hide', [item.id], state)}>{L('隐藏', 'Hide')}</button><button className="admin-btn admin-btn-danger" onClick={() => openAction('delete', [item.id], state)}>{L('删除', 'Delete')}</button></>}
-                        {state === 'hidden' && <><button className="admin-btn" onClick={() => openAction('restore', [item.id], state)}>{L('恢复', 'Restore')}</button><button className="admin-btn admin-btn-danger" onClick={() => openAction('delete', [item.id], state)}>{L('删除', 'Delete')}</button></>}
-                        {state === 'deleted' && <><button className="admin-btn" onClick={() => openAction('restore', [item.id], state)}>{L('恢复', 'Restore')}</button><button className="admin-btn admin-btn-danger" onClick={() => openAction('purge', [item.id], state)}>{L('永久删除', 'Delete permanently')}</button></>}
+                        {state === 'visible' && <><button className="admin-btn" disabled={loading || !!error} onClick={() => openAction('hide', [item.id], state)}>{L('隐藏', 'Hide')}</button><button className="admin-btn admin-btn-danger" disabled={loading || !!error} onClick={() => openAction('delete', [item.id], state)}>{L('删除', 'Delete')}</button></>}
+                        {state === 'hidden' && <><button className="admin-btn" disabled={loading || !!error} onClick={() => openAction('restore', [item.id], state)}>{L('恢复', 'Restore')}</button><button className="admin-btn admin-btn-danger" disabled={loading || !!error} onClick={() => openAction('delete', [item.id], state)}>{L('删除', 'Delete')}</button></>}
+                        {state === 'deleted' && <><button className="admin-btn" disabled={loading || !!error} onClick={() => openAction('restore', [item.id], state)}>{L('恢复', 'Restore')}</button><button className="admin-btn admin-btn-danger" disabled={loading || !!error} onClick={() => openAction('purge', [item.id], state)}>{L('永久删除', 'Delete permanently')}</button></>}
                       </div>
                     </td>
                   </tr>
@@ -192,7 +194,7 @@ export function AdminContent({ accountId, onClearAccount, onViewUser }: { accoun
           {!loading && items.length === 0 && <EmptyState text={L('当前分类下没有公开笔记', 'No public notes in this view')} />}
         </div>
       )}
-      {data && <Pagination page={page} size={20} total={data.total} onChange={setPage} />}
+      {data && <Pagination page={page} size={size} total={data.total} onChange={setPage} disabled={loading} onSizeChange={next => { setSize(next); setPage(1); }} />}
 
       <ConfirmDialog
         open={!!dialog}
@@ -206,6 +208,7 @@ export function AdminContent({ accountId, onClearAccount, onViewUser }: { accoun
           if (!dialog) return;
           await api.operations.moderate.mutate({ ids: dialog.ids, state, action: dialog.action, reason, confirmation });
           toast.success(L('内容处理已完成', 'Moderation action completed'));
+          onChanged();
           await load();
         }}
       />
