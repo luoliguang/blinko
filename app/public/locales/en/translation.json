@@ -922,5 +922,6 @@
   "count-punctuation": "Include punctuation",
   "word-count": "Words",
   "char-count": "Characters",
-  "login-with": "Login With {{title}}"
+  "login-with": "Login With {{title}}",
+  "login-to-comment": "Sign in to leave a comment"
 }

@@ -86,7 +86,8 @@ export const conversationRouter = router({
         const conversation = await prisma.conversation.findUnique({
           where: {
             id: conversationId,
-            isShare: true  // Only return if the conversation is shared
+            isShare: true,
+            account: { disabledAt: null, deletedAt: null }
           },
           include: {
             messages: {

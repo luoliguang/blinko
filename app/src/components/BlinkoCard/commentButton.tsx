@@ -330,18 +330,25 @@ export const CommentDialog = observer(({ blinkoItem, highlightCommentId }: { bli
 
       {/* Editor */}
       <div className="pt-3">
-        <Editor
-          mode='comment'
-          content={content}
-          onChange={setContent}
-          onSend={async ({ content }) => {
-            await Store.handleSendComment.call({ content })
-          }}
-          isSendLoading={Store.handleSendComment.loading.value}
-          originFiles={[]}
-          originReference={[]}
-          hiddenToolbar
-        />
+        {!blinkoItem.originURL && !user.isLogin ? (
+          <div className="flex items-center justify-between gap-3 rounded-md border border-divider px-3 py-2.5">
+            <span className="text-sm text-default-500">{t('login-to-comment')}</span>
+            <Button size="sm" color="primary" onPress={() => navigate('/signin')}>{t('sign-in')}</Button>
+          </div>
+        ) : (
+          <Editor
+            mode='comment'
+            content={content}
+            onChange={setContent}
+            onSend={async ({ content }) => {
+              await Store.handleSendComment.call({ content })
+            }}
+            isSendLoading={Store.handleSendComment.loading.value}
+            originFiles={[]}
+            originReference={[]}
+            hiddenToolbar
+          />
+        )}
       </div>
     </div>
   );

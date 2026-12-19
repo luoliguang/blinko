@@ -7,6 +7,7 @@ import { prisma } from "@server/prisma";
 import { User } from "@server/context";
 import { Request as ExpressRequest } from 'express';
 import { getGlobalConfig } from "@server/routerTrpc/config";
+import { publicNoteWhere } from './publicNotes';
 import { AUTH_COOKIE_NAME } from "@server/lib/authCookie";
 
 type SendWebhookOptions = {
@@ -75,18 +76,7 @@ export async function generateFeed(userId: number, origin: string, rows: number 
   const notes = await prisma.notes.findMany({
     where: {
       ...hasAccountId,
-      isShare: true,
-      sharePassword: "",
-      OR: [
-        {
-          shareExpiryDate: {
-            gt: new Date()
-          }
-        },
-        {
-          shareExpiryDate: null
-        }
-      ]
+      ...publicNoteWhere(),
     },
     orderBy: { updatedAt: 'desc' },
     take: rows,
@@ -174,9 +164,9 @@ export const generateApiToken = async (user: { id: number, name: string, role: s
   const secret = await getNextAuthSecret(db);
   const account = await db.accounts.findUnique({
     where: { id: user.id },
-    select: { tokenVersion: true, disabledAt: true }
+    select: { tokenVersion: true, disabledAt: true, deletedAt: true }
   });
-  if (!account || account.disabledAt) {
+  if (!account || account.disabledAt || account.deletedAt) {
     throw new Error('Account is unavailable');
   }
   return jwt.sign(
@@ -197,9 +187,9 @@ export const generateToken = async (user: any, twoFactorVerified = false) => {
   const secret = await getNextAuthSecret();
   const account = await prisma.accounts.findUnique({
     where: { id: Number(user.id) },
-    select: { tokenVersion: true, disabledAt: true }
+    select: { tokenVersion: true, disabledAt: true, deletedAt: true }
   });
-  if (!account || account.disabledAt) {
+  if (!account || account.disabledAt || account.deletedAt) {
     throw new Error('Account is unavailable');
   }
   return jwt.sign(
@@ -223,10 +213,17 @@ export const verifyToken = async (token: string) => {
     const decoded = jwt.verify(token, secret) as User & { tokenVersion?: number };
     const account = await prisma.accounts.findUnique({
       where: { id: Number(decoded.sub) },
-      select: { id: true, name: true, role: true, disabledAt: true, tokenVersion: true }
+      select: { id: true, name: true, role: true, disabledAt: true, deletedAt: true, tokenVersion: true, lastActiveAt: true }
     });
-    if (!account || account.disabledAt) return null;
+    if (!account || account.disabledAt || account.deletedAt) return null;
     if (Number(decoded.tokenVersion ?? 0) !== account.tokenVersion) return null;
+    const cutoff = new Date(Date.now() - 15 * 60_000);
+    if (!account.lastActiveAt || account.lastActiveAt < cutoff) {
+      await prisma.accounts.updateMany({
+        where: { id: account.id, disabledAt: null, deletedAt: null, OR: [{ lastActiveAt: null }, { lastActiveAt: { lt: cutoff } }] },
+        data: { lastActiveAt: new Date() },
+      });
+    }
     return {
       ...decoded,
       sub: String(account.id),

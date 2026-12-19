@@ -22,6 +22,7 @@ import { getAllPathTags } from '@server/lib/helper';
 import { commentWebhookInclude, sendCommentWebhook } from '@server/lib/commentWebhook';
 import { LibSQLVector } from '@mastra/libsql';
 import { RuntimeContext } from "@mastra/core/di";
+import { checkComment } from '@server/lib/accountOperations';
 
 export function isImage(filePath: string): boolean {
   if (!filePath) return false;
@@ -288,6 +289,7 @@ export class AiService {
       console.log(cleanedConversations, 'conversations');
       const runtimeContext = new RuntimeContext();
       runtimeContext.set('accountId', Number(ctx.id));
+      if (Array.isArray(ctx.permissions)) runtimeContext.set('permissions', ctx.permissions);
       const agent = await AiModelFactory.BaseChatAgent({
         withTools,
         withOnlineSearch: withOnline,
@@ -352,6 +354,7 @@ export class AiService {
     try {
       const runtimeContext = new RuntimeContext();
       runtimeContext.set('accountId', ctx.id);
+      if (Array.isArray(ctx.permissions)) runtimeContext.set('permissions', ctx.permissions);
 
       const caller = userCaller(ctx);
       // Get the configuration
@@ -394,6 +397,17 @@ export class AiService {
       if (!note) {
         return { success: false, message: 'Note not found' };
       }
+
+      const createAiComment = async (content: string) => {
+        if (!note.accountId) return null;
+        await checkComment(note.accountId);
+        const comment = await prisma.comments.create({
+          data: { content, noteId, guestName: 'Blinko AI', guestIP: '', guestUA: '' },
+          include: commentWebhookInclude,
+        });
+        sendCommentWebhook('comment.created', comment, ctx);
+        return comment;
+      };
 
       const processingMode = config.aiPostProcessingMode || 'comment';
 
@@ -454,25 +468,15 @@ Remember: ALWAYS use tools to implement your suggestions rather than just descri
 
       // Handle based on the processing mode
       if (processingMode === 'comment' || processingMode === 'both') {
-        // Add comment
-        const comment = await prisma.comments.create({
-          data: {
-            content: aiResponse,
-            noteId,
-            guestName: 'Blinko AI',
-            guestIP: '',
-            guestUA: '',
-          },
-          include: commentWebhookInclude,
-        });
-        sendCommentWebhook('comment.created', comment, ctx);
-
-        await CreateNotification({
-          accountId: note.accountId ?? 0,
-          title: 'ai-post-processing-notification',
-          content: 'ai-processed-your-note',
-          type: NotificationType.COMMENT,
-        });
+        const comment = await createAiComment(aiResponse).catch(() => null);
+        if (comment) {
+          await CreateNotification({
+            accountId: note.accountId ?? 0,
+            title: 'ai-post-processing-notification',
+            content: 'ai-processed-your-note',
+            type: NotificationType.COMMENT,
+          });
+        }
       }
 
       if (processingMode === 'tags' || processingMode === 'both') {
@@ -517,30 +521,10 @@ Remember: ALWAYS use tools to implement your suggestions rather than just descri
           ], {
             runtimeContext
           });
-          const comment = await prisma.comments.create({
-            data: {
-              content: result.text,
-              noteId,
-              guestName: 'Blinko AI',
-              guestIP: '',
-              guestUA: '',
-            },
-            include: commentWebhookInclude,
-          });
-          sendCommentWebhook('comment.created', comment, ctx);
+          await createAiComment(result.text);
         } catch (error) {
           console.error('Error during smart edit:', error);
-          const comment = await prisma.comments.create({
-            data: {
-              content: `⚠️ **Smart Edit Error**\n\nI encountered an error while trying to edit this note. This may happen if the AI model doesn't support function calling or if there was an issue with the edit process.\n\nError details: ${error.message}`,
-              noteId,
-              guestName: 'Blinko AI',
-              guestIP: '',
-              guestUA: '',
-            },
-            include: commentWebhookInclude,
-          });
-          sendCommentWebhook('comment.created', comment, ctx);
+          await createAiComment(`⚠️ **Smart Edit Error**\n\nI encountered an error while trying to edit this note. This may happen if the AI model doesn't support function calling or if there was an issue with the edit process.\n\nError details: ${error.message}`).catch(() => null);
         }
       }
 

@@ -338,3 +338,23 @@ body {
 .group[data-focus-visible="true"] .group-data-\[focus-visible\=true\]\:ring-2 {
   --tw-ring-shadow: 0 !important;
 }
+@layer components {
+  .admin-btn {
+    @apply inline-flex items-center justify-center gap-1 rounded-md border border-divider bg-content2 px-2.5 py-1 text-xs font-medium text-foreground transition-colors hover:bg-default-100 disabled:cursor-not-allowed disabled:opacity-45;
+  }
+  .admin-btn-primary {
+    @apply border-transparent bg-primary text-primary-foreground hover:bg-primary/90;
+  }
+  .admin-btn-danger {
+    @apply border-danger/30 bg-danger/5 text-danger hover:bg-danger/10;
+  }
+  .admin-input {
+    @apply w-full rounded-md border border-divider bg-content2 px-2.5 py-1.5 text-sm text-foreground outline-none transition-colors placeholder:text-default-400 focus:border-primary;
+  }
+  .admin-th {
+    @apply px-3 py-2 text-left text-xs font-medium text-default-500;
+  }
+  .admin-td {
+    @apply border-t border-divider px-3 py-2.5 align-middle text-sm;
+  }
+}

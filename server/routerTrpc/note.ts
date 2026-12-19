@@ -2,6 +2,9 @@ import { withAttachmentShareLinks } from '../lib/attachmentShare';
 import { prepareAttachmentBindings, bindPreparedAttachments } from '../lib/attachmentBinding';
 
 import { z } from 'zod';
+import { randomBytes } from 'node:crypto';
+import { TRPCError } from '@trpc/server';
+import { consumeRateLimit, isRateLimited } from '../lib/requestRateLimit';
 import { prisma } from '../prisma';
 import { Prisma } from '@prisma/client';
 import { helper, TagTreeNode } from '@shared/lib/helper';
@@ -14,7 +17,7 @@ import { publicNoteInclude, publicNoteWhere } from '../lib/publicNotes';
 import { AiService } from '@server/aiServer';
 import { SendWebhook } from '@server/lib/helper';
 import { Context } from '../context';
-import { cache } from '@shared/lib/cache';
+import { checkPublish, requireCapability } from '../lib/accountOperations';
 import { AiModelFactory } from '@server/aiServer/aiModelFactory';
 import { authProcedure, demoAuthMiddleware, publicProcedure, router } from '@server/middleware';
 
@@ -144,6 +147,7 @@ export const noteRouter = router({
     .mutation(async function ({ input, ctx }) {
       const { tagId, type, isArchived, isRecycle, searchText, page, size, orderBy, withFile, withoutTag, withLink, isUseAiQuery, startDate, endDate, isShare, hasTodo } = input;
       if (isUseAiQuery && searchText?.trim() != '') {
+        await requireCapability(Number(ctx.id), 'canUseAi');
         const cleanedQuery = searchText?.replace(/@/g, '').trim();
         if (cleanedQuery && cleanedQuery.length > 0) {
           if (page == 1) {
@@ -335,7 +339,7 @@ export const noteRouter = router({
         tags: ['Note'],
       },
       headers: {
-        'Cache-Control': 'public, max-age=300, stale-while-revalidate=300',
+        'Cache-Control': 'no-store',
       },
     })
     .input(
@@ -377,10 +381,7 @@ export const noteRouter = router({
       ),
     )
     .mutation(async function ({ input }) {
-      // Key by the full input: a fixed key served page 1 for every page/search.
-      return cache.wrap(
-        `/v1/note/public-list:${JSON.stringify(input)}`,
-        async () => {
+
           const { page, size, searchText, accountId, orderBy } = input;
           return await prisma.notes.findMany({
             where: {
@@ -393,9 +394,7 @@ export const noteRouter = router({
             take: size,
             include: publicNoteInclude,
           });
-        },
-        { ttl: 1000 * 5 },
-      );
+
     }),
   // One public note by id, for plaza deep links / random / prev-next to notes
   // that aren't in the loaded page.
@@ -413,9 +412,7 @@ export const noteRouter = router({
   publicPlazaStats: publicProcedure
     .input(z.void())
     .query(async function () {
-      return cache.wrap(
-        '/v1/note/public-plaza-stats',
-        async () => {
+
           const rows = await prisma.notes.findMany({
             where: publicNoteWhere(),
             orderBy: { createdAt: 'desc' },
@@ -431,9 +428,7 @@ export const noteRouter = router({
             posts: rows.map((r) => ({ id: r.id, t: r.createdAt.getTime(), a: r.accountId ?? 0 })),
             authors: accounts,
           };
-        },
-        { ttl: 1000 * 30 },
-      );
+
     }),
   listByIds: authProcedure
     .meta({ openapi: { method: 'POST', path: '/v1/note/list-by-ids', summary: 'Query notes list by ids', protect: true, tags: ['Note'] } })
@@ -591,13 +586,15 @@ export const noteRouter = router({
         error: z.union([z.literal('expired'), z.null()]).default(null),
       }),
     )
-    .mutation(async function ({ input }) {
+    .mutation(async function ({ input, ctx }) {
       const { shareEncryptedUrl, password } = input;
       const note = await prisma.notes.findFirst({
         where: {
           shareEncryptedUrl,
+          moderationState: 'visible',
           isShare: true,
           isRecycle: false,
+          account: { disabledAt: null, deletedAt: null },
         },
         include: {
           account: {
@@ -609,16 +606,8 @@ export const noteRouter = router({
             },
           },
           references: {
-            select: {
-              toNoteId: true,
-              toNote: {
-                select: {
-                  content: true,
-                  createdAt: true,
-                  updatedAt: true,
-                },
-              },
-            },
+            where: { toNote: publicNoteWhere() },
+            select: { toNoteId: true, toNote: { select: { content: true, createdAt: true, updatedAt: true } } },
           },
           tags: true,
           attachments: true,
@@ -654,8 +643,13 @@ export const noteRouter = router({
             data: null,
           };
         }
-
+        const passwordLimit = { scope: 'share-password', windowMs: 15 * 60_000, max: 10 };
+        const passwordKey = `${ctx.ip}:${shareEncryptedUrl}`;
+        if (isRateLimited(passwordKey, passwordLimit)) {
+          throw new TRPCError({ code: 'TOO_MANY_REQUESTS', message: '密码尝试次数过多，请稍后再试' });
+        }
         if (password !== note.sharePassword) {
+          consumeRateLimit(passwordKey, passwordLimit);
           throw new Error('Password error');
         }
       }
@@ -963,6 +957,7 @@ export const noteRouter = router({
     .query(async function ({ input, ctx }) {
       const { id } = input;
 
+      await requireCapability(Number(ctx.id), 'canUseAi');
       const originalNote = await prisma.notes.findUnique({
         where: {
           id,
@@ -1033,6 +1028,8 @@ export const noteRouter = router({
     .mutation(async function ({ input, ctx }) {
       let { id, isArchived, isRecycle, type, attachments, content, isTop, isShare, references } = input;
 
+      let previousContent = '';
+      let writesPublicNote = isShare === true;
       // Check for internal sharing permission if updating an existing note
       if (id) {
         const notePermission = await prisma.notes.findFirst({
@@ -1055,6 +1052,8 @@ export const noteRouter = router({
           throw new Error('Note not found or you do not have edit permission');
         }
 
+        previousContent = notePermission.content;
+        writesPublicNote ||= notePermission.isShare && isShare !== false && (content !== null || isRecycle === false);
         // If user is not the owner but has edit permission, restrict certain operations
         if (notePermission.accountId !== Number(ctx.id)) {
           // Prevent shared users from changing archive status, top status, or share status
@@ -1065,6 +1064,12 @@ export const noteRouter = router({
         }
       }
 
+      if (writesPublicNote) await checkPublish(Number(ctx.id));
+      const aiEnabled = await prisma.accounts.count({ where: { id: Number(ctx.id), canUseAi: true, disabledAt: null } });
+      if (references?.length) {
+        const count = await prisma.notes.count({ where: { id: { in: references }, accountId: Number(ctx.id) } });
+        if (count !== new Set(references).size) throw new Error('Reference unavailable');
+      }
       const tagTree = helper.buildHashTagTreeFromHashString(extractHashtags(content?.replace(/\\/g, '') + ' '));
       let newTags: Prisma.tagCreateManyInput[] = [];
       const config = await getGlobalConfig({ ctx });
@@ -1279,7 +1284,7 @@ export const noteRouter = router({
         // content-only API edit can't accidentally wipe a note's attachments.
         try {
           const submittedPaths = new Set((attachments ?? []).map((i) => i.path));
-          const oldContent = existingNote?.content ?? '';
+          const oldContent = previousContent;
           const linkedAttachments = await prisma.attachments.findMany({ where: { noteId: note.id } });
           const orphaned = linkedAttachments.filter((a) =>
             a.path &&
@@ -1301,7 +1306,7 @@ export const noteRouter = router({
           console.log('attachment cleanup failed:', err);
         }
 
-        if (config?.embeddingModelId) {
+        if (aiEnabled && config?.embeddingModelId) {
           AiService.embeddingUpsert({ id: note.id, content: note.content, type: 'update', createTime: note.createdAt!, updatedAt: note.updatedAt });
           for (const attachment of attachments) {
             AiService.embeddingInsertAttachments({ id: note.id, updatedAt: note.updatedAt, filePath: attachment.path });
@@ -1336,7 +1341,7 @@ export const noteRouter = router({
             });
           }
 
-          if (config?.embeddingModelId) {
+          if (aiEnabled && config?.embeddingModelId) {
             AiService.embeddingUpsert({ id: note.id, content: note.content, type: 'insert', createTime: note.createdAt!, updatedAt: note.updatedAt });
             for (const attachment of attachments) {
               AiService.embeddingInsertAttachments({ id: note.id, updatedAt: note.updatedAt, filePath: attachment.path });
@@ -1344,7 +1349,7 @@ export const noteRouter = router({
           }
 
           // Process audio attachments if voice model is configured
-          if (config?.voiceModelId && attachments.length > 0) {
+          if (aiEnabled && config?.voiceModelId && attachments.length > 0) {
             try {
               // Check if there are any audio attachments
               const audioAttachments = attachments.filter(attachment =>
@@ -1395,7 +1400,7 @@ export const noteRouter = router({
           }
 
           // Process with AI if post-processing is enabled
-          if (config?.isUseAiPostProcessing) {
+          if (aiEnabled && config?.isUseAiPostProcessing) {
             try {
               // Run post-processing asynchronously to not block the response
               AiService.postProcessNote({ noteId: note.id, ctx }).catch((err) => {
@@ -1422,22 +1427,13 @@ export const noteRouter = router({
       z.object({
         id: z.number(),
         isCancel: z.boolean().default(false),
-        password: z.string().optional(),
+        password: z.string().max(128).optional(),
         expireAt: z.date().optional(),
       }),
     )
     .output(notesSchema)
     .mutation(async function ({ input, ctx }) {
       const { id, isCancel, password, expireAt } = input;
-
-      const generateShareId = () => {
-        const chars = 'abcdefghijklmnopqrstuvwxyz0123456789';
-        let result = '';
-        for (let i = 0; i < 8; i++) {
-          result += chars.charAt(Math.floor(Math.random() * chars.length));
-        }
-        return result;
-      };
 
       const note = await prisma.notes.findFirst({
         where: {
@@ -1461,7 +1457,8 @@ export const noteRouter = router({
           },
         });
       } else {
-        const shareId = note.shareEncryptedUrl || generateShareId();
+        await checkPublish(Number(ctx.id));
+        const shareId = note.shareEncryptedUrl || randomBytes(12).toString('base64url');
         return await prisma.notes.update({
           where: { id },
           data: {
@@ -1486,6 +1483,7 @@ export const noteRouter = router({
     .output(z.any())
     .mutation(async function ({ input, ctx }) {
       const { type, isArchived, isRecycle, ids } = input;
+      if (isRecycle === false && await prisma.notes.count({ where: { id: { in: ids }, isShare: true, accountId: Number(ctx.id) } })) await checkPublish(Number(ctx.id));
       const update: Prisma.notesUpdateInput = {
         ...(type !== -1 && { type }),
         ...(isArchived !== null && { isArchived }),
@@ -1587,7 +1585,7 @@ export const noteRouter = router({
 
       if (type === 'references') {
         const references = await prisma.noteReference.findMany({
-          where: { fromNoteId: noteId },
+          where: { fromNoteId: noteId, fromNote: { accountId: Number(ctx.id) }, toNote: { accountId: Number(ctx.id) } },
           include: {
             toNote: {
               include: {
@@ -1611,7 +1609,7 @@ export const noteRouter = router({
         }));
       } else {
         const referencedBy = await prisma.noteReference.findMany({
-          where: { toNoteId: noteId },
+          where: { toNoteId: noteId, fromNote: { accountId: Number(ctx.id) }, toNote: { accountId: Number(ctx.id) } },
           include: {
             fromNote: {
               include: {

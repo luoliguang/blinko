@@ -11,6 +11,7 @@ import { followsRouter } from './follows';
 import { notificationRouter } from './notification';
 import { aiRouter } from './ai';
 import { tagRouter } from './tag';
+import { operationsRouter } from './operations';
 import { userRouter } from './user';
 import { commentRouter } from './comment';
 import { pluginRouter } from './plugin';
@@ -28,6 +29,7 @@ export const appRouter = router({
   notes: noteRouter,
   tags: tagRouter,
   users: userRouter,
+  operations: operationsRouter,
   attachments: attachmentsRouter,
   config: configRouter,
   public: publicRouter,

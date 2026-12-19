@@ -25,6 +25,14 @@ model accounts {
   loginType     String          @default("") @db.VarChar
   disabledAt    DateTime?       @db.Timestamptz(6)
   tokenVersion  Int             @default(0)
+  registrationSource String @default("unknown")
+  firstLoginAt DateTime? @db.Timestamptz(6)
+  lastLoginAt DateTime? @db.Timestamptz(6)
+  lastActiveAt DateTime? @db.Timestamptz(6)
+  canPublish Boolean @default(true)
+  canComment Boolean @default(true)
+  canUseAi Boolean @default(true)
+  deletedAt DateTime? @db.Timestamptz(6)
   linkAccountId Int?
   createdAt     DateTime        @default(now()) @db.Timestamptz(6)
   updatedAt     DateTime        @updatedAt @db.Timestamptz(6)
@@ -38,6 +46,36 @@ model accounts {
   conversations conversation[]
   sharedNotes   noteInternalShare[]
   aiScheduledTasks aiScheduledTask[]
+
+  @@index([deletedAt])
+}
+
+model adminAudit {
+  id Int @id @default(autoincrement())
+  actorId Int
+  action String
+  target String
+  reason String
+  changes Json?
+  createdAt DateTime @default(now()) @db.Timestamptz(6)
+
+  @@index([actorId, id])
+}
+
+model riskEvent {
+  id Int @id @default(autoincrement())
+  dedupKey String @unique
+  kind String
+  accountId Int?
+  detail String?
+  occurrences Int @default(1)
+  createdAt DateTime @default(now()) @db.Timestamptz(6)
+  resolvedAt DateTime? @db.Timestamptz(6)
+  resolvedBy Int?
+  resolution String?
+
+  @@index([resolvedAt, id])
+  @@index([accountId, id])
 }
 
 model attachments {
@@ -78,6 +116,7 @@ model notes {
   isShare           Boolean         @default(false)
   isTop             Boolean         @default(false)
   isReviewed        Boolean         @default(false)
+  moderationState   String          @default("visible")
   sharePassword     String          @default("") @db.VarChar
   shareEncryptedUrl String?         @db.VarChar
   shareExpiryDate   DateTime?       @db.Timestamptz(6)
@@ -96,6 +135,8 @@ model notes {
   comments          comments[]      @relation("NoteComments")
   histories         noteHistory[]
   internalShares    noteInternalShare[]
+
+  @@index([moderationState, isShare, isRecycle])
 }
 
 model comments {

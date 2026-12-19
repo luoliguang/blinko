@@ -132,11 +132,13 @@ router.get(/.*/, async (req, res) => {
           path: '/api/file/' + fullPath
         },
         include: {
+          account: { select: { disabledAt: true, deletedAt: true } },
           note: {
             select: {
-              id: true, isShare: true, accountId: true, isRecycle: true,
+              id: true, isShare: true, accountId: true, isRecycle: true, moderationState: true,
               sharePassword: true, shareExpiryDate: true, shareEncryptedUrl: true,
               shareMaxView: true, shareViewCount: true,
+              account: { select: { disabledAt: true, deletedAt: true } },
                 internalShares: {
                   where: { accountId: Number(token?.id) || -1 },
                   select: { accountId: true }

@@ -8,6 +8,7 @@ import { verifyToken, generateToken, getTokenFromRequest } from '../../lib/helpe
 import { setAuthCookie, clearAuthCookie } from '../../lib/authCookie';
 import { checkAuthRateLimit, recordAuthFailure, recordAuthSuccess } from '../../lib/authRateLimit';
 
+import { recordLogin } from '../../lib/accountOperations';
 import { TwoFactorLogin, TwoFactorRateLimit } from '../../lib/twoFactorLogin';
 
 const router = express.Router();
@@ -52,6 +53,7 @@ router.post('/login', (req, res, next) => {
         user: user.id
       });
 
+      await recordLogin(Number(user.id));
       recordAuthSuccess(req);
       setAuthCookie(req, res, user.token);
       return res.json({
@@ -95,7 +97,7 @@ router.post('/verify-2fa', async (req: any, res) => {
       where: { id: attempt.userId },
     });
 
-    if (!user || user.disabledAt) {
+    if (!user || user.disabledAt || user.deletedAt) {
       return res.status(401).json({ error: 'Account is unavailable' });
     }
 
@@ -134,6 +136,7 @@ router.post('/verify-2fa', async (req: any, res) => {
       user: user.id
     });
 
+    await recordLogin(user.id);
     setAuthCookie(req, res, token);
     return res.json({
       user: {
@@ -166,7 +169,7 @@ router.get('/profile', async (req: any, res) => {
       where: { id: Number(decoded.sub) },
     });
 
-    if (!user || user.disabledAt) {
+    if (!user || user.disabledAt || user.deletedAt) {
       return res.status(401).json({ error: 'Account is unavailable' });
     }
 

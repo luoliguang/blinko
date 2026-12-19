@@ -1,12 +1,20 @@
 import { createTool } from '@mastra/core/tools';
 import { z } from 'zod/v3';
-import { verifyToken } from '@server/lib/helper';
+import { hasTokenPermission, resolveToolAccount } from '@server/lib/accountOperations';
 import { AIScheduledTaskJob } from '@server/jobs/aiScheduledTaskJob';
 import { prisma } from '@server/prisma';
 
 /**
  * Tool for AI to create scheduled tasks
  */
+async function resolveScheduledAccount(context: any, runtimeContext: any, permission: string) {
+  const account = await resolveToolAccount(context?.token, runtimeContext?.get('accountId'), runtimeContext?.get('permissions'));
+  if (!hasTokenPermission((account as any).permissions, permission)) {
+    throw new Error('当前令牌无权执行此操作');
+  }
+  return Number(account.id);
+}
+
 export const createScheduledTaskTool = createTool({
   id: 'create-scheduled-task-tool',
   description: `Create a scheduled task that will run automatically at specified times.
@@ -30,19 +38,11 @@ The prompt is what the AI will execute when the task runs. For example:
     token: z.string().optional().describe("internal use, do not pass!")
   }),
   execute: async ({ context, runtimeContext }) => {
-    const accountId = runtimeContext?.get('accountId');
     let userId: number;
-
-    if (accountId) {
-      userId = Number(accountId);
-    } else if (context?.token) {
-      const user = await verifyToken(context.token);
-      if (!user) {
-        return { success: false, error: 'Authentication failed' };
-      }
-      userId = Number(user.id);
-    } else {
-      return { success: false, error: 'No authentication provided' };
+    try {
+      userId = await resolveScheduledAccount(context, runtimeContext, 'aiTask.create');
+    } catch (error: any) {
+      return { success: false, error: error?.message || 'Authentication failed' };
     }
 
     try {
@@ -82,19 +82,11 @@ export const deleteScheduledTaskTool = createTool({
     token: z.string().optional().describe("internal use, do not pass!")
   }),
   execute: async ({ context, runtimeContext }) => {
-    const accountId = runtimeContext?.get('accountId');
     let userId: number;
-
-    if (accountId) {
-      userId = Number(accountId);
-    } else if (context?.token) {
-      const user = await verifyToken(context.token);
-      if (!user) {
-        return { success: false, error: 'Authentication failed' };
-      }
-      userId = Number(user.id);
-    } else {
-      return { success: false, error: 'No authentication provided' };
+    try {
+      userId = await resolveScheduledAccount(context, runtimeContext, 'aiTask.delete');
+    } catch (error: any) {
+      return { success: false, error: error?.message || 'Authentication failed' };
     }
 
     try {
@@ -144,19 +136,11 @@ export const listScheduledTasksTool = createTool({
     token: z.string().optional().describe("internal use, do not pass!")
   }),
   execute: async ({ context, runtimeContext }) => {
-    const accountId = runtimeContext?.get('accountId');
     let userId: number;
-
-    if (accountId) {
-      userId = Number(accountId);
-    } else if (context?.token) {
-      const user = await verifyToken(context.token);
-      if (!user) {
-        return { success: false, error: 'Authentication failed' };
-      }
-      userId = Number(user.id);
-    } else {
-      return { success: false, error: 'No authentication provided' };
+    try {
+      userId = await resolveScheduledAccount(context, runtimeContext, 'aiTask.list');
+    } catch (error: any) {
+      return { success: false, error: error?.message || 'Authentication failed' };
     }
 
     try {

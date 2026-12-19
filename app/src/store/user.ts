@@ -454,7 +454,8 @@ export class UserStore implements Store {
     }, []);
 
     useEffect(() => {
-      this.userInfo.call(Number(this.id));
+      const id = Number(this.id);
+      if (Number.isInteger(id) && id > 0) this.userInfo.call(id);
     }, [this.id]);
 
     useEffect(() => {

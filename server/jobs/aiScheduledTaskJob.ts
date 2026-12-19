@@ -40,7 +40,7 @@ export class AIScheduledTaskJob {
       try {
         // Get the task from database to ensure it's still enabled
         const task = await prisma.aiScheduledTask.findUnique({
-          where: { id: taskId }
+          where: { id: taskId, accountId, account: { disabledAt: null, deletedAt: null, canUseAi: true } }
         });
 
         if (!task || !task.isEnabled) {
@@ -134,7 +134,7 @@ export class AIScheduledTaskJob {
     }
 
     const tasks = await prisma.aiScheduledTask.findMany({
-      where: { isEnabled: true }
+      where: { isEnabled: true, account: { disabledAt: null, deletedAt: null, canUseAi: true } }
     });
 
     const boss = await getPgBoss();

@@ -12,6 +12,8 @@ import { aiProviders, aiModels } from '@shared/lib/prismaZodType';
 import { fetchWithProxy } from '@server/lib/proxy';
 import { visibleProvider, visibleModel, MASKED_SECRET } from '../lib/providerVisibility';
 import { inferModelCapabilities } from '@shared/lib/modelTemplates';
+import { checkNoteAccess } from './comment';
+import { checkComment } from '@server/lib/accountOperations';
 
 export const aiRouter = router({
   embeddingUpsert: authProcedure
@@ -111,7 +113,7 @@ export const aiRouter = router({
       // }
     }),
 
-  rebuildingEmbeddings: authProcedure
+  rebuildingEmbeddings: authProcedure.use(superAdminAuthMiddleware)
     .input(z.object({
       force: z.boolean().optional()
     }))
@@ -201,11 +203,16 @@ export const aiRouter = router({
       content: z.string(),
       noteId: z.number()
     }))
-    .mutation(async function ({ input }) {
-      return await AiService.AIComment(input)
+    .mutation(async function ({ input, ctx }) {
+      const accountId = Number(ctx.id);
+      await checkComment(accountId);
+      if (!(await checkNoteAccess(input.noteId, ctx))) {
+        throw new TRPCError({ code: 'FORBIDDEN', message: '没有权限访问该笔记' });
+      }
+      return await AiService.AIComment(input);
     }),
 
-  rebuildEmbeddingStart: authProcedure
+  rebuildEmbeddingStart: authProcedure.use(superAdminAuthMiddleware)
     .input(z.object({
       force: z.boolean().optional(),
       incremental: z.boolean().optional(),
@@ -215,19 +222,19 @@ export const aiRouter = router({
       return { success: true };
     }),
 
-  rebuildEmbeddingResume: authProcedure
+  rebuildEmbeddingResume: authProcedure.use(superAdminAuthMiddleware)
     .mutation(async () => {
       await RebuildEmbeddingJob.ResumeRebuild();
       return { success: true };
     }),
 
-  rebuildEmbeddingRetryFailed: authProcedure
+  rebuildEmbeddingRetryFailed: authProcedure.use(superAdminAuthMiddleware)
     .mutation(async () => {
       await RebuildEmbeddingJob.RetryFailedNotes();
       return { success: true };
     }),
 
-  rebuildEmbeddingStop: authProcedure
+  rebuildEmbeddingStop: authProcedure.use(superAdminAuthMiddleware)
     .mutation(async () => {
       await RebuildEmbeddingJob.StopRebuild();
       return { success: true };

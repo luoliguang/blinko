@@ -40,6 +40,7 @@ import mcpRouter from './routerExpress/mcp';
 // Vite integration
 import ViteExpress from 'vite-express';
 import { prisma } from './prisma';
+import { recordThreshold } from './lib/accountOperations';
 import { injectNoteMeta, noteTitleAndSummary, publicNoteWhere } from './lib/publicNotes';
 
 // Process error handling
@@ -136,7 +137,7 @@ const errorHandler = (err: any, req: express.Request, res: express.Response, nex
 async function setupApiRoutes(app: express.Application) {
   const authLimiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 60, scope: 'auth' });
   const loginLimiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 30, scope: 'login' });
-  const apiLimiter = rateLimit({ windowMs: 60 * 1000, max: 600, scope: 'api' });
+  const apiLimiter = rateLimit({ windowMs: 60 * 1000, max: 600, scope: 'api' }, ip => recordThreshold('requests', ip, null, 60_000));
   const registrationLimiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 10, scope: 'registration' });
   app.use('/api', apiLimiter);
   app.use('/api/auth/login', loginLimiter);

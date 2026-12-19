@@ -86,7 +86,7 @@ const initJwtStrategy = async () => {
           where: { id: Number(jwtPayload.sub) },
         });
 
-        if (!user || user.disabledAt) {
+        if (!user || user.disabledAt || user.deletedAt) {
           return done(null, false, { message: 'Account is unavailable' });
         }
         if (Number(jwtPayload.tokenVersion ?? 0) !== user.tokenVersion) {
@@ -128,7 +128,7 @@ const initLocalStrategy = () => {
       async (username, password, done) => {
         try {
           const users = await prisma.accounts.findMany({
-            where: { name: username, disabledAt: null },
+            where: { name: username, disabledAt: null, deletedAt: null },
           });
 
           if (users.length === 0) {

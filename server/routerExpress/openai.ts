@@ -3,6 +3,8 @@ import { createTRPCClient, httpBatchStreamLink } from '@trpc/client';
 import superjson from 'superjson';
 import { getTokenFromRequest } from '../lib/helper';
 import { getGlobalConfig } from '../routerTrpc/config';
+import { prisma } from '../prisma';
+import { hasTokenPermission } from '../lib/accountOperations';
 
 const router = express.Router();
 
@@ -12,9 +14,9 @@ const createServerStreamClient = (req) => {
     links: [
       httpBatchStreamLink({
         url: `${origin}/api/trpc`,
-        headers: () => ({
-          authorization: req.headers.authorization || '',
-        }),
+        headers: () => req.headers.authorization
+          ? { authorization: req.headers.authorization }
+          : { cookie: typeof req.headers.cookie === 'string' ? req.headers.cookie : '' },
         transformer: superjson
       }),
     ],
@@ -38,6 +40,14 @@ router.post('/chat/completions', async (req, res) => {
       return res.status(401).json({
         error: { message: 'No valid authorization token provided' }
       });
+    }
+
+    if (Array.isArray(token.permissions) && !hasTokenPermission(token.permissions, 'ai.completions')) {
+      return res.status(403).json({ error: { message: 'This token does not have permission to access this endpoint' } });
+    }
+    const account = await prisma.accounts.findFirst({ where: { id: Number(token.id), disabledAt: null, deletedAt: null, canUseAi: true }, select: { id: true } });
+    if (!account) {
+      return res.status(403).json({ error: { message: '当前账号无权使用 AI 服务' } });
     }
 
     const config = await getGlobalConfig({ ctx: token });

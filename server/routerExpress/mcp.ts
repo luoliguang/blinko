@@ -5,6 +5,7 @@ import { SSEServerTransport } from '@modelcontextprotocol/sdk/server/sse.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { isInitializeRequest } from '@modelcontextprotocol/sdk/types.js';
 import { getTokenFromRequest } from '@server/lib/helper';
+import { hasTokenPermission, requireCapability } from '@server/lib/accountOperations';
 import { searchBlinkoTool } from '@server/aiServer/tools/searchBlinko';
 import { upsertBlinkoTool } from '@server/aiServer/tools/createBlinko';
 import { updateBlinkoTool } from '@server/aiServer/tools/updateBlinko';
@@ -73,6 +74,12 @@ async function authenticateRequest(req: express.Request, res: express.Response):
       return null;
     }
 
+    try {
+      await requireCapability(Number(authContext.id), 'canUseAi');
+    } catch {
+      res.status(403).json({ error: 'AI tools are not enabled for this account' });
+      return null;
+    }
     req.user = authContext.token;
     return authContext;
   } catch {
@@ -82,7 +89,7 @@ async function authenticateRequest(req: express.Request, res: express.Response):
 }
 
 function isSameSessionUser(currentAuth: AuthContext, sessionAuth: AuthContext): boolean {
-  return currentAuth.id === sessionAuth.id && currentAuth.role === sessionAuth.role;
+  return currentAuth.id === sessionAuth.id && currentAuth.role === sessionAuth.role && currentAuth.tokenVersion === sessionAuth.tokenVersion;
 }
 
 async function authenticateSessionRequest(
@@ -143,7 +150,7 @@ function createBlinkoMcpServer(getAuthContext: () => AuthContext) {
     version: '1.0.0',
   });
 
-  const createToolWithContext = (toolName: string, tool: any) => {
+  const createToolWithContext = (toolName: string, tool: any, permission: string) => {
     const mcpSchema = tool.inputSchema.shape;
 
     server.registerTool(
@@ -155,6 +162,9 @@ function createBlinkoMcpServer(getAuthContext: () => AuthContext) {
       async (args: Record<string, unknown>) => {
         try {
           const authContext = getAuthContext();
+          if (!hasTokenPermission((authContext as any).permissions, permission)) {
+            throw new Error('当前令牌无权执行此操作');
+          }
           const finalContext = {
             ...args,
             token: authContext.token,
@@ -188,16 +198,16 @@ function createBlinkoMcpServer(getAuthContext: () => AuthContext) {
     );
   };
 
-  createToolWithContext('searchBlinko', searchBlinkoTool);
-  createToolWithContext('upsertBlinko', upsertBlinkoTool);
-  createToolWithContext('updateBlinko', updateBlinkoTool);
-  createToolWithContext('deleteBlinko', deleteBlinkoTool);
-  createToolWithContext('createComment', createCommentTool);
-  createToolWithContext('webSearch', webSearchTool);
-  createToolWithContext('webExtra', webExtra);
-  createToolWithContext('createScheduledTask', createScheduledTaskTool);
-  createToolWithContext('deleteScheduledTask', deleteScheduledTaskTool);
-  createToolWithContext('listScheduledTasks', listScheduledTasksTool);
+  createToolWithContext('searchBlinko', searchBlinkoTool, 'notes.list');
+  createToolWithContext('upsertBlinko', upsertBlinkoTool, 'notes.upsert');
+  createToolWithContext('updateBlinko', updateBlinkoTool, 'notes.upsert');
+  createToolWithContext('deleteBlinko', deleteBlinkoTool, 'notes.trashMany');
+  createToolWithContext('createComment', createCommentTool, 'comments.create');
+  createToolWithContext('webSearch', webSearchTool, 'ai.completions');
+  createToolWithContext('webExtra', webExtra, 'ai.completions');
+  createToolWithContext('createScheduledTask', createScheduledTaskTool, 'aiTask.create');
+  createToolWithContext('deleteScheduledTask', deleteScheduledTaskTool, 'aiTask.delete');
+  createToolWithContext('listScheduledTasks', listScheduledTasksTool, 'aiTask.list');
 
   return server;
 }

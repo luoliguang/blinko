@@ -9,6 +9,7 @@
  */
 
 import { initTRPC, TRPCError } from '@trpc/server';
+import { hasTokenPermission, requireCapability } from '../lib/accountOperations';
 import type { Context } from '../context';
 import superjson from 'superjson'
 import { OpenApiMeta } from 'trpc-to-openapi';
@@ -44,9 +45,9 @@ export const authProcedure = auditedProcedure.use(async ({ ctx, next, path }) =>
       message: 'Unauthorized'
     })
   }
+  if (/^(ai|aiTask)\./.test(path)) await requireCapability(Number(ctx.id), 'canUseAi');
   if (ctx.permissions && Array.isArray(ctx.permissions)) {
-    const hasPermission = ctx.permissions.some(perm => path === perm || path?.startsWith(`${perm}.`));
-    if (!hasPermission) {
+    if (!hasTokenPermission(ctx.permissions, path)) {
       throw new TRPCError({
         code: "FORBIDDEN",
         message: 'This token does not have permission to access this endpoint'

@@ -1,7 +1,7 @@
 import { userCaller } from '@server/routerTrpc/_app';
 import { createTool } from '@mastra/core/tools';
 import { z } from 'zod/v3';
-import { verifyToken } from '@server/lib/helper';
+import { resolveToolAccount } from '@server/lib/accountOperations';
 
 export const createCommentTool = createTool({
   id: 'create-comment-tool',
@@ -14,17 +14,9 @@ export const createCommentTool = createTool({
     token: z.string().optional().describe("internal use, do not pass!")
   }),
   execute: async ({ context, runtimeContext }) => {
-    const accountId = runtimeContext?.get('accountId') || (await verifyToken(context.token))?.sub;
     
     try {
-      const caller = userCaller({
-        id: String(accountId),
-        exp: 0,
-        iat: 0,
-        name: 'Blinko AI',
-        sub: String(accountId),
-        role: 'superadmin'
-      });
+      const caller = userCaller(await resolveToolAccount(context.token, runtimeContext?.get('accountId'), runtimeContext?.get('permissions')));
       
       const result = await caller.comments.create({
         content: context.content,

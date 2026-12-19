@@ -187,7 +187,7 @@ export class RebuildEmbeddingJob extends BaseScheduleJob {
         });
       }
 
-      const whereClause: any = { isRecycle: false };
+      const whereClause: any = { isRecycle: false, account: { disabledAt: null, deletedAt: null, canUseAi: true } };
       if (currentProgress.isIncremental && processedIds.size > 0) {
         whereClause.id = { notIn: Array.from(processedIds) };
       }

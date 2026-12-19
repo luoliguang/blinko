@@ -3,9 +3,11 @@ import path from "node:path";
 export type SharedNote = {
   id?: number;
   accountId?: number | null;
+  account?: { id?: number; image?: string; name?: string; nickname?: string; disabledAt?: Date | null; deletedAt?: Date | null } | null;
   isShare: boolean;
   internalShares?: Array<{ accountId: number }>;
   isRecycle?: boolean;
+  moderationState?: string;
   sharePassword?: string;
   shareExpiryDate?: Date | null;
   shareEncryptedUrl?: string | null;
@@ -14,6 +16,7 @@ export type SharedNote = {
 };
 export type FileRecord = {
   accountId?: number | null;
+  account?: { disabledAt?: Date | null; deletedAt?: Date | null } | null;
   isShare?: boolean;
   sharePassword?: string;
   note?: SharedNote | null;
@@ -26,21 +29,24 @@ export function canReadFile(
   now = Date.now(),
 ) {
   if (!file) return false;
+  if (file.account?.disabledAt || file.account?.deletedAt) return false;
   const id = Number(user?.id);
   if (
     user &&
-    (user.role === "superadmin" ||
-      (id > 0 &&
-        (file.accountId === id ||
-          file.note?.accountId === id ||
-          file.note?.internalShares?.some((share) => share.accountId === id))))
+    id > 0 &&
+    (file.accountId === id ||
+      file.note?.accountId === id ||
+      file.note?.internalShares?.some((share) => share.accountId === id))
   )
     return true;
   const note = file.note;
   if (note) {
     if (
       !note.isShare ||
+      !!note.account?.disabledAt ||
+      !!note.account?.deletedAt ||
       note.isRecycle ||
+      (note.moderationState && note.moderationState !== "visible") ||
       (note.shareExpiryDate && note.shareExpiryDate.getTime() <= now)
     )
       return false;

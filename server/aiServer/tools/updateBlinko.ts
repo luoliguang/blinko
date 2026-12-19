@@ -2,7 +2,7 @@ import { userCaller } from '@server/routerTrpc/_app';
 import { NoteType } from '@shared/lib/types';
 import { createTool } from '@mastra/core/tools';
 import { z } from 'zod/v3';
-import { verifyToken } from '@server/lib/helper';
+import { resolveToolAccount } from '@server/lib/accountOperations';
 
 export const updateBlinkoTool = createTool({
   id: 'update-blinko-tool',
@@ -19,7 +19,6 @@ export const updateBlinkoTool = createTool({
     token: z.string().optional().describe("internal use, do not pass!")
   }),
   execute: async ({ context, runtimeContext }) => {
-    const accountId = runtimeContext?.get('accountId') || (await verifyToken(context.token))?.sub;
     let noteType: NoteType;
     const typeStr = (context.type || 'blinko').toLowerCase();
 
@@ -39,14 +38,7 @@ export const updateBlinkoTool = createTool({
         break;
     }
     try {
-      const caller = userCaller({
-        id: String(accountId),
-        exp: 0,
-        iat: 0,
-        name: 'admin',
-        sub: String(accountId),
-        role: 'superadmin'
-      })
+      const caller = userCaller(await resolveToolAccount(context.token, runtimeContext?.get('accountId'), runtimeContext?.get('permissions')))
       return await caller.notes.upsert({
         content: context.content,
         type: noteType,

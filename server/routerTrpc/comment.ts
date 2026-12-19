@@ -3,7 +3,7 @@ import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
 import { prisma } from '../prisma';
 import { commentsSchema, accountsSchema, NotificationType } from '@shared/lib/prismaZodType';
-import * as crypto from 'crypto';
+import { checkComment, requireCapability } from '../lib/accountOperations';
 import { CreateNotification } from './notification';
 import { buildCommentWebhookPayload, commentAccountSelect, commentWebhookInclude, sendCommentWebhook, sendPersonalCommentWebhook } from '@server/lib/commentWebhook';
 
@@ -91,23 +91,30 @@ async function getCommentDeleteSnapshots(rootComment: any): Promise<any[]> {
 }
 
 // Security fix: Check if user has access to a note
-async function checkNoteAccess(noteId: number, ctx: any): Promise<boolean> {
+export async function checkNoteAccess(noteId: number, ctx: any): Promise<boolean> {
   const note = await prisma.notes.findFirst({
     where: { id: noteId },
     select: {
       accountId: true,
       isShare: true,
+      moderationState: true,
+      isRecycle: true,
       sharePassword: true,
-      shareExpiryDate: true
+      shareExpiryDate: true,
+      account: { select: { disabledAt: true, deletedAt: true } }
     }
   });
 
   if (!note) {
     return false;
   }
+  const ownerActive = !note.account || (!note.account.disabledAt && !note.account.deletedAt);
+  if (!ownerActive) {
+    return false;
+  }
 
   // Check if note is publicly shared (no password, not expired)
-  const isPubliclyShared = note.isShare && 
+  const isPubliclyShared = note.moderationState === 'visible' && !note.isRecycle && note.isShare && 
     note.sharePassword === '' && 
     (note.shareExpiryDate === null || note.shareExpiryDate > new Date());
 
@@ -122,10 +129,6 @@ async function checkNoteAccess(noteId: number, ctx: any): Promise<boolean> {
 
   const userId = Number(ctx.id);
 
-  // Check if user is superadmin
-  if (ctx.role === 'superadmin') {
-    return true;
-  }
 
   // Check if user is the note owner
   if (note.accountId === userId) {
@@ -144,17 +147,18 @@ async function checkNoteAccess(noteId: number, ctx: any): Promise<boolean> {
 }
 
 export const commentRouter = router({
-  create: publicProcedure
-    .meta({ openapi: { method: 'POST', path: '/v1/comment/create', summary: 'Create a comment', tags: ['Comment'] } })
+  create: authProcedure
+    .meta({ openapi: { method: 'POST', path: '/v1/comment/create', summary: 'Create a comment', protect: true, tags: ['Comment'] } })
     .input(z.object({
-      content: z.string(),
+      content: z.string().trim().min(1).max(10000),
       noteId: z.number(),
       parentId: z.number().optional(),
       guestName: z.string().optional()
     }))
     .output(z.boolean())
     .mutation(async function ({ input, ctx }) {
-      let { content, noteId, parentId, guestName } = input;
+      const { content, noteId, parentId } = input;
+      await checkComment(Number(ctx.id));
 
       // Security fix: Check if user has access to the note
       const hasAccess = await checkNoteAccess(noteId, ctx);
@@ -192,13 +196,6 @@ export const commentRouter = router({
         }
       }
 
-      if (!ctx.id && !guestName) {
-        guestName = "void-" + crypto
-          .createHash('md5')
-          .update(`${ctx.ip}-${JSON.stringify(ctx.userAgent)}`)
-          .digest('hex')
-          .slice(0, 5);
-      }
       let validGuestUA = '';
       try {
         validGuestUA = JSON.stringify(ctx.userAgent)
@@ -206,6 +203,7 @@ export const commentRouter = router({
       }
 
       if (content.includes('@Blinko AI')) {
+        await requireCapability(Number(ctx.id), 'canUseAi');
         import('@server/aiServer')
           .then(({ AiService }) => AiService.AIComment({ content, noteId }))
           .catch((error) => console.error('AI comment error:', error));
@@ -217,7 +215,7 @@ export const commentRouter = router({
           noteId,
           parentId,
           accountId: ctx.id ? Number(ctx.id) : null,
-          guestName: !ctx.id ? guestName : null,
+          guestName: null,
           guestIP: ctx.ip?.toString(),
           guestUA: validGuestUA
         },
@@ -240,11 +238,11 @@ export const commentRouter = router({
         CreateNotification({
           type: NotificationType.COMMENT,
           title: 'comment-notification',
-          content: (ctx?.name ?? guestName) + ':' + content,
+          content: ctx.name + ':' + content,
           metadata: {
             noteId,
             commentId: comment.id,
-            guestName,
+            guestName: null,
             noteContent: note?.content?.substring(0, 80) ?? '',
           },
           accountId: Number(note?.accountId),
@@ -388,11 +386,12 @@ export const commentRouter = router({
     .meta({ openapi: { method: 'POST', path: '/v1/comment/update', summary: 'Update a comment', protect: true, tags: ['Comment'] } })
     .input(z.object({
       id: z.number(),
-      content: z.string()
+      content: z.string().trim().min(1).max(10000)
     }))
     .output(commentWithRelationsSchema)
     .mutation(async function ({ input, ctx }) {
       const { id, content } = input;
+      await requireCapability(Number(ctx.id), 'canComment');
 
       const comment = await prisma.comments.findFirst({
         where: {

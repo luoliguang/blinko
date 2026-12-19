@@ -5,7 +5,8 @@ import { prisma } from '../prisma';
 import { Prisma } from '@prisma/client';
 import { hashPassword, verifyPassword } from '@prisma/seed';
 import { generateTOTP, generateTOTPQRCode, verifyTOTP, generateApiToken } from "@server/lib/helper";
-import { deleteNotes } from './note';
+import { recordThreshold } from '../lib/accountOperations';
+import { changeAccount } from './operations';
 import { createSeed } from '@prisma/seedData';
 import { getGlobalConfig } from './config';
 import { getTurnstilePublicConfig, verifyTurnstileToken } from '@server/lib/turnstile';
@@ -48,6 +49,7 @@ export const userRouter = router({
     })))
     .query(async () => {
       return await prisma.accounts.findMany({
+        where: { deletedAt: null },
         select: {
           id: true, name: true, nickname: true, role: true, loginType: true,
           image: true, description: true, linkAccountId: true,
@@ -73,6 +75,7 @@ export const userRouter = router({
       // Security fix: Only return non-sensitive public information
       // Removed: name, role, loginType, createdAt, updatedAt, linkAccountId
       return await prisma.accounts.findMany({
+        where: { disabledAt: null, deletedAt: null },
         select: {
           id: true,
           nickname: true,
@@ -98,6 +101,8 @@ export const userRouter = router({
     .query(async () => {
       const accounts = await prisma.accounts.findMany({
         where: {
+          disabledAt: null,
+          deletedAt: null,
           loginType: '',
           NOT: {
             id: {
@@ -280,11 +285,14 @@ export const userRouter = router({
       name: z.string().trim().min(1).max(64),
       password: z.string().min(1).max(128),
       turnstileToken: z.string().max(2048).optional(),
+      source: z.enum(['web', 'app', 'api']).optional(),
     }))
     .output(z.union([z.boolean(), z.any()]))
     .mutation(async ({ input, ctx }) => {
       const { name, password, turnstileToken } = input
+      const registrationSource = input.source ?? 'web'
       const rateLimit = consumeRateLimit(ctx?.ip || 'unknown', { windowMs: 15 * 60 * 1000, max: 10, scope: 'registration' })
+      if (rateLimit.firstRejected) await recordThreshold('registration', ctx?.ip || 'unknown', null, 15 * 60 * 1000)
       if (!rateLimit.allowed) {
         throw new TRPCError({ code: 'TOO_MANY_REQUESTS', message: 'Too many registration attempts. Please try again later.' })
       }
@@ -329,6 +337,7 @@ export const userRouter = router({
               password: passwordHash,
               nickname: name,
               role: 'superadmin',
+              registrationSource: 'setup',
             }
           })
           await tx.accounts.update({
@@ -354,12 +363,13 @@ export const userRouter = router({
         }
         const hasSameUser = await tx.accounts.findFirst({ where: { name } })
         if (hasSameUser) {
+          await recordThreshold('registration_conflict', ctx?.ip || 'unknown', null, 15 * 60 * 1000)
           throw new TRPCError({
             code: 'CONFLICT',
             message: 'Username already exists'
           });
         }
-        const res = await tx.accounts.create({ data: { name, password: passwordHash, nickname: name, role: 'user' } })
+        const res = await tx.accounts.create({ data: { name, password: passwordHash, nickname: name, role: 'user', registrationSource } })
         await tx.accounts.update({ where: { id: res.id }, data: { apiToken: await generateApiToken({ id: res.id, name, role: 'user' }, undefined, tx) } })
         return null
       }, { timeout: 15000, maxWait: 10000 })
@@ -371,7 +381,7 @@ export const userRouter = router({
     .input(z.void())
     .output(z.boolean())
     .mutation(async ({ ctx }) => {
-      const user = await prisma.accounts.findFirst({ where: { id: Number(ctx.id) } })
+      const user = await prisma.accounts.findFirst({ where: { id: Number(ctx.id), deletedAt: null } })
       if (user) {
         const token = await generateApiToken({ id: user.id, name: user.name ?? '', role: user.role })
 
@@ -388,7 +398,7 @@ export const userRouter = router({
       token: z.string()
     }))
     .mutation(async ({ ctx }) => {
-      const user = await prisma.accounts.findFirst({ where: { id: Number(ctx.id) } });
+      const user = await prisma.accounts.findFirst({ where: { id: Number(ctx.id), deletedAt: null } });
       if (!user) {
         throw new TRPCError({ code: 'NOT_FOUND', message: 'User not found' });
       }
@@ -397,8 +407,7 @@ export const userRouter = router({
         id: user.id,
         name: user.name ?? '',
         role: user.role,
-        permissions: ['notes.upsert', 'ai.completions']
-      });
+      }, ['notes.upsert', 'ai.completions']);
 
       return { token };
     }),
@@ -433,7 +442,7 @@ export const userRouter = router({
 
       for (const userId of input.userIds) {
         try {
-          const user = await prisma.accounts.findFirst({ where: { id: userId } });
+          const user = await prisma.accounts.findFirst({ where: { id: userId, deletedAt: null } });
           if (!user) {
             results.push({
               userId,
@@ -487,13 +496,12 @@ export const userRouter = router({
     }))
     .output(z.union([z.boolean(), z.any()]))
     .mutation(async ({ input, ctx }) => {
-      return prisma.$transaction(async () => {
+      return prisma.$transaction(async (tx) => {
         const { id, nickname, name, password, originalPassword, image } = input
         const currentUserId = Number(ctx.id)
 
-        // Get current user to check permissions
-        const currentUser = await prisma.accounts.findFirst({
-          where: { id: currentUserId }
+        const currentUser = await tx.accounts.findFirst({
+          where: { id: currentUserId, disabledAt: null, deletedAt: null }
         });
 
         if (!currentUser) {
@@ -515,9 +523,8 @@ export const userRouter = router({
             });
           }
 
-          // Get target user
-          const targetUser = await prisma.accounts.findFirst({
-            where: { id: targetId }
+          const targetUser = await tx.accounts.findFirst({
+            where: { id: targetId, deletedAt: null }
           });
 
           if (!targetUser) {
@@ -546,13 +553,32 @@ export const userRouter = router({
 
             const passwordHash = await hashPassword(password);
             update.password = passwordHash;
+            update.tokenVersion = { increment: 1 };
+            update.apiToken = '';
           }
 
           if (name) update.name = name;
           if (nickname) update.nickname = nickname;
           if (image) update.image = image;
 
-          await prisma.accounts.update({ where: { id: targetId }, data: update });
+          const updated = await tx.accounts.updateMany({ where: { id: targetId, deletedAt: null }, data: update });
+          if (updated.count !== 1) {
+            throw new TRPCError({ code: 'NOT_FOUND', message: 'User not found' });
+          }
+          if (password) {
+            await tx.adminAudit.create({
+              data: {
+                actorId: currentUserId,
+                action: 'account.credentials',
+                target: `#${targetId}`,
+                reason: '用户修改登录密码',
+                changes: {
+                  before: { name: targetUser.name, nickname: targetUser.nickname },
+                  after: { name: name ?? targetUser.name, nickname: nickname ?? targetUser.nickname, credentialsChanged: true }
+                }
+              }
+            });
+          }
           return true;
         } else {
           throw new TRPCError({ code: 'FORBIDDEN', message: 'Account creation is only available through verified registration' });
@@ -563,50 +589,50 @@ export const userRouter = router({
     .meta({
       openapi: {
         method: 'POST', path: '/v1/user/upsert-by-admin', summary: 'Update or create user by admin'
-        , description: 'Update or create user by admin, need super admin permission', tags: ['User']
+        , description: 'Create an account or update its credentials. Requires super admin permission.', tags: ['User']
       }
     })
     .input(z.object({
       id: z.number().optional(),
-      name: z.string().optional(),
-      password: z.string().optional(),
-      nickname: z.string().optional()
+      name: z.string().trim().min(1).max(64).optional(),
+      password: z.string().min(1).max(128).optional(),
+      nickname: z.string().trim().max(64).optional(),
+      reason: z.string().trim().max(500).optional(),
     }))
-    .output(z.union([z.boolean(), z.any()]))
-    .mutation(async ({ input }) => {
+    .output(z.boolean())
+    .mutation(async ({ input, ctx }) => {
       return prisma.$transaction(async (tx) => {
-        const { id, nickname, name, password } = input
-
-        const update: Prisma.accountsUpdateInput = {}
-
-        if (name && (!id || (id && (await tx.accounts.findUnique({ where: { id } }))?.name !== name))) {
-          const hasSameUser = await tx.accounts.findFirst({ where: { name } });
-          if (hasSameUser) {
-            throw new TRPCError({
-              code: 'CONFLICT',
-              message: 'Username already exists'
-            });
-          }
-        }
-
+        const actorId = Number(ctx.id)
+        await tx.$queryRaw`SELECT pg_advisory_xact_lock(72861934)::text`
+        const { id, nickname, name, password, reason } = input
         if (id) {
-          if (name) update.name = name
-          if (password) {
-            const passwordHash = await hashPassword(password)
-            update.password = passwordHash
+          const target = await tx.accounts.findFirst({ where: { id, deletedAt: null }, select: { name: true, nickname: true, role: true } })
+          if (!target) throw new TRPCError({ code: 'NOT_FOUND', message: 'User not found' })
+          const update: Prisma.accountsUpdateInput = {}
+          if (name && name !== target.name) {
+            const hasSameUser = await tx.accounts.findFirst({ where: { name } })
+            if (hasSameUser) throw new TRPCError({ code: 'CONFLICT', message: 'Username already exists' })
+            update.name = name
           }
           if (nickname) update.nickname = nickname
-          await tx.accounts.update({ where: { id }, data: update })
-          return true
-        } else {
-          if (!password) {
-            throw new TRPCError({ code: 'UNAUTHORIZED', message: 'Password is required' });
+          if (password) {
+            update.password = await hashPassword(password)
+            update.tokenVersion = { increment: 1 }
+            update.apiToken = ''
           }
-          const passwordHash = await hashPassword(password!)
-          const res = await tx.accounts.create({ data: { name, password: passwordHash, nickname: name, role: 'user' } })
-          await tx.accounts.update({ where: { id: res.id }, data: { apiToken: await generateApiToken({ id: res.id, name: name ?? '', role: 'user' }, undefined, tx) } })
+          if (!Object.keys(update).length) return true
+          await tx.accounts.update({ where: { id }, data: update })
+          await tx.adminAudit.create({ data: { actorId, action: 'account.credentials', target: `#${id}`, reason: reason || '管理员更新账号资料', changes: { before: target, after: { name: name ?? target.name, nickname: nickname ?? target.nickname, credentialsChanged: !!password } } } })
           return true
         }
+        if (!name || !password) throw new TRPCError({ code: 'BAD_REQUEST', message: 'Username and password are required' })
+        const hasSameUser = await tx.accounts.findFirst({ where: { name } })
+        if (hasSameUser) throw new TRPCError({ code: 'CONFLICT', message: 'Username already exists' })
+        const passwordHash = await hashPassword(password)
+        const res = await tx.accounts.create({ data: { name, password: passwordHash, nickname: name, role: 'user', registrationSource: 'admin' } })
+        await tx.accounts.update({ where: { id: res.id }, data: { apiToken: await generateApiToken({ id: res.id, name, role: 'user' }, undefined, tx) } })
+        await tx.adminAudit.create({ data: { actorId, action: 'account.create', target: `#${res.id}`, reason: reason || '管理员创建账号', changes: { name, role: 'user' } } })
+        return true
       })
     }),
   generate2FASecret: authProcedure.use(demoAuthMiddleware)
@@ -633,79 +659,13 @@ export const userRouter = router({
   deleteUser: authProcedure.use(superAdminAuthMiddleware).use(demoAuthMiddleware)
     .meta({
       openapi: {
-        method: 'DELETE',
-        path: '/v1/user/delete',
-        summary: 'Delete user',
-        description: 'Delete user and all related data, need super admin permission',
-        tags: ['User']
+        method: 'DELETE', path: '/v1/user/delete', summary: 'Disable and delete user',
+        description: 'Soft-delete an account after name confirmation. Content is retained for audit and recovery. Requires super admin permission.', tags: ['User']
       }
     })
-    .input(z.object({
-      id: z.number()
-    }))
+    .input(z.object({ id: z.number(), confirmation: z.string(), reason: z.string().trim().min(1).max(500).default('管理员删除账号') }))
     .output(z.boolean())
-    .mutation(async ({ input, ctx }) => {
-      return prisma.$transaction(async () => {
-        const { id } = input
-
-        const userToDelete = await prisma.accounts.findFirst({
-          where: { id }
-        })
-
-        if (!userToDelete) {
-          throw new TRPCError({
-            code: 'NOT_FOUND',
-            message: 'User not found'
-          })
-        }
-
-        if (userToDelete.role === 'superadmin') {
-          throw new TRPCError({
-            code: 'FORBIDDEN',
-            message: 'Cannot delete super admin account'
-          })
-        }
-
-        if (userToDelete.id === Number(ctx.id)) {
-          throw new TRPCError({
-            code: 'FORBIDDEN',
-            message: 'Cannot delete yourself'
-          })
-        }
-
-        const userNotes = await prisma.notes.findMany({
-          where: { accountId: id }
-        })
-
-        await deleteNotes(userNotes.map(note => note.id), ctx)
-
-        await prisma.config.deleteMany({
-          where: { userId: id }
-        })
-
-        await prisma.noteInternalShare.deleteMany({
-          where: { accountId: id }
-        })
-
-        await prisma.follows.deleteMany({
-          where: { accountId: id }
-        })
-
-        await prisma.notifications.deleteMany({
-          where: { accountId: id }
-        })
-
-        await prisma.conversation.deleteMany({
-          where: { accountId: id }
-        })
-
-        await prisma.accounts.delete({
-          where: { id }
-        })
-
-        return true
-      })
-    }),
+    .mutation(async ({ input, ctx }) => changeAccount({ id: input.id, action: 'delete', confirmation: input.confirmation, reason: input.reason }, ctx)),
   login: publicProcedure
     .meta({
       openapi: {

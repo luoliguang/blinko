@@ -22,6 +22,7 @@ export interface User extends jwt.JwtPayload {
   ip?: string;
   userAgent?: any;
   permissions?: string[];
+  tokenVersion?: number;
   twoFactorVerified?: boolean;
 }
 

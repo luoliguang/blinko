@@ -3,8 +3,10 @@ import { Prisma } from '@prisma/client';
 // Single definition of "a note anyone may read on the public plaza", shared by
 // the list, by-id, stats and share-preview paths so they never disagree.
 export const publicNoteWhere = (): Prisma.notesWhereInput => ({
+  moderationState: 'visible',
   isShare: true,
   isRecycle: false,
+  account: { disabledAt: null, deletedAt: null },
   sharePassword: '',
   OR: [{ shareExpiryDate: { gt: new Date() } }, { shareExpiryDate: null }],
 });

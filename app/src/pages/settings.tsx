@@ -65,7 +65,7 @@ export const allSettings: SettingItem[] = [
     icon: 'tabler:users',
     component: <UserSetting />,
     requireAdmin: true,
-    keywords: ['user', 'users', '用户', '用户列表'],
+    keywords: ['user', 'users', '用户', '用户列表', '内容治理', '审核', '风险', '审计', 'moderation', 'risk', 'audit'],
   },
   {
     key: 'ai',
