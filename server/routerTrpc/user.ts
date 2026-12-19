@@ -8,15 +8,18 @@ import { generateTOTP, generateTOTPQRCode, verifyTOTP, generateApiToken } from "
 import { deleteNotes } from './note';
 import { createSeed } from '@prisma/seedData';
 import { getGlobalConfig } from './config';
+import { getTurnstilePublicConfig, verifyTurnstileToken } from '@server/lib/turnstile';
+import { consumeRateLimit } from '@server/lib/requestRateLimit';
+
+const REGISTRATION_LOCK_ID = 72861933;
 
 // Registration is allowed only when the global `isAllowRegister` config is
 // explicitly true. Anything else — missing, false, or a malformed/stringified
 // value — denies. This default-deny is safer than the old `=== false` check,
 // which let any non-boolean value through, and it reads the global row (userId
 // null) explicitly so a stray per-user row can't flip the decision.
-const isRegistrationAllowed = async (): Promise<boolean> => {
-  const row = (await prisma.config.findFirst({ where: { key: 'isAllowRegister', userId: null } }))
-    ?? (await prisma.config.findFirst({ where: { key: 'isAllowRegister' } }));
+const isRegistrationAllowed = async (db: Pick<typeof prisma, 'config'> = prisma): Promise<boolean> => {
+  const row = await db.config.findFirst({ where: { key: 'isAllowRegister', userId: null } });
   const value = (row?.config as any)?.value;
   return value === true || value === 'true';
 };
@@ -235,37 +238,92 @@ export const userRouter = router({
     .output(z.boolean())
     .mutation(async () => {
       try {
-        console.log('canRegisterxxx')
         const count = await prisma.accounts.count()
         if (count == 0) {
           return true
         } else {
           return await isRegistrationAllowed()
         }
-      } catch (error) {
-        console.log(error, 'canRegister error')
+      } catch {
+        console.info(JSON.stringify({ event: 'security.registration_config_error' }))
         return false
+      }
+    }),
+  registrationConfig: publicProcedure
+    .meta({ openapi: { method: 'GET', path: '/v1/user/registration-config', summary: 'Get public registration configuration', tags: ['User'] } })
+    .input(z.void())
+    .output(z.object({
+      enabled: z.boolean(),
+      turnstileRequired: z.boolean(),
+      turnstileConfigured: z.boolean(),
+      turnstileSiteKey: z.string().nullable(),
+    }))
+    .query(async () => {
+      const count = await prisma.accounts.count()
+      const enabled = count === 0 ? true : await isRegistrationAllowed()
+      const turnstile = getTurnstilePublicConfig()
+      return {
+        enabled,
+        turnstileRequired: count > 0,
+        turnstileConfigured: turnstile.configured,
+        turnstileSiteKey: turnstile.siteKey,
       }
     }),
   register: publicProcedure
     .meta({
       openapi: {
         method: 'POST', path: '/v1/user/register', summary: 'Register user or admin',
-        description: 'Register user or admin', tags: ['User']
+        description: 'Register user or admin. Human verification is required after the first account.', tags: ['User']
       }
     })
     .input(z.object({
-      name: z.string(),
-      password: z.string()
+      name: z.string().trim().min(1).max(64),
+      password: z.string().min(1).max(128),
+      turnstileToken: z.string().max(2048).optional(),
     }))
     .output(z.union([z.boolean(), z.any()]))
-    .mutation(async ({ input }) => {
-      return prisma.$transaction(async () => {
-        const { name, password } = input
-        const passwordHash = await hashPassword(password)
-        const count = await prisma.accounts.count()
-        if (count == 0) {
-          const res = await prisma.accounts.create({
+    .mutation(async ({ input, ctx }) => {
+      const { name, password, turnstileToken } = input
+      const rateLimit = consumeRateLimit(ctx?.ip || 'unknown', { windowMs: 15 * 60 * 1000, max: 10, scope: 'registration' })
+      if (!rateLimit.allowed) {
+        throw new TRPCError({ code: 'TOO_MANY_REQUESTS', message: 'Too many registration attempts. Please try again later.' })
+      }
+
+      const initialCount = await prisma.accounts.count()
+      let humanVerified = false
+      if (initialCount > 0) {
+        if (!(await isRegistrationAllowed())) {
+          throw new TRPCError({ code: 'FORBIDDEN', message: 'not allow register' })
+        }
+        const verification = await verifyTurnstileToken({ token: turnstileToken, remoteIp: ctx?.ip })
+        if (!verification.success) {
+          console.info(JSON.stringify({
+            event: 'security.turnstile',
+            result: verification.reason,
+            errorCodes: verification.errorCodes,
+            path: 'users.register',
+            ip: ctx?.ip ?? null,
+          }))
+          if (verification.reason === 'not_configured' || verification.reason === 'verification_unavailable') {
+            throw new TRPCError({ code: 'PRECONDITION_FAILED', message: 'Human verification is temporarily unavailable. Please try again later.' })
+          }
+          if (verification.reason === 'missing_token') {
+            throw new TRPCError({ code: 'BAD_REQUEST', message: 'Please complete human verification.' })
+          }
+          throw new TRPCError({ code: 'BAD_REQUEST', message: 'Human verification failed. Please try again.' })
+        }
+        humanVerified = true
+      }
+
+      const passwordHash = await hashPassword(password)
+      const firstAccountId = await prisma.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT pg_advisory_xact_lock(${REGISTRATION_LOCK_ID})::text`
+        const currentCount = await tx.accounts.count()
+        if (currentCount === 0) {
+          if (initialCount !== 0) {
+            throw new TRPCError({ code: 'CONFLICT', message: 'Registration state changed. Please try again.' })
+          }
+          const res = await tx.accounts.create({
             data: {
               name,
               password: passwordHash,
@@ -273,41 +331,40 @@ export const userRouter = router({
               role: 'superadmin',
             }
           })
-          await prisma.accounts.update({
+          await tx.accounts.update({
             where: { id: res.id },
             data: {
-              apiToken: await generateApiToken({ id: res.id, name, role: 'superadmin' })
+              apiToken: await generateApiToken({ id: res.id, name, role: 'superadmin' }, undefined, tx)
             }
           })
-          await prisma.config.create({
+          await tx.config.create({
             data: {
               key: 'theme',
               config: { value: 'system' },
               userId: res.id
             }
           })
-          await createSeed(res.id)
-          return true
-        } else {
-          if (!(await isRegistrationAllowed())) {
-            throw new TRPCError({
-              code: 'FORBIDDEN',
-              message: 'not allow register',
-            });
-          } else {
-            const hasSameUser = await prisma.accounts.findFirst({ where: { name } })
-            if (hasSameUser) {
-              throw new TRPCError({
-                code: 'CONFLICT',
-                message: 'Username already exists'
-              });
-            }
-            const res = await prisma.accounts.create({ data: { name, password: passwordHash, nickname: name, role: 'user' } })
-            await prisma.accounts.update({ where: { id: res.id }, data: { apiToken: await generateApiToken({ id: res.id, name, role: 'user' }) } })
-            return true
-          }
+          return res.id
         }
-      })
+        if (!humanVerified) {
+          throw new TRPCError({ code: 'PRECONDITION_FAILED', message: 'Please complete human verification and try again.' })
+        }
+        if (!(await isRegistrationAllowed(tx))) {
+          throw new TRPCError({ code: 'FORBIDDEN', message: 'not allow register' })
+        }
+        const hasSameUser = await tx.accounts.findFirst({ where: { name } })
+        if (hasSameUser) {
+          throw new TRPCError({
+            code: 'CONFLICT',
+            message: 'Username already exists'
+          });
+        }
+        const res = await tx.accounts.create({ data: { name, password: passwordHash, nickname: name, role: 'user' } })
+        await tx.accounts.update({ where: { id: res.id }, data: { apiToken: await generateApiToken({ id: res.id, name, role: 'user' }, undefined, tx) } })
+        return null
+      }, { timeout: 15000, maxWait: 10000 })
+      if (firstAccountId !== null) await createSeed(firstAccountId)
+      return true
     }),
   regenToken: authProcedure
     .meta({ openapi: { method: 'POST', path: '/v1/user/regen-token', summary: 'Regen token', tags: ['User'] } })
@@ -498,17 +555,7 @@ export const userRouter = router({
           await prisma.accounts.update({ where: { id: targetId }, data: update });
           return true;
         } else {
-          // Creating new user - only allow if no users exist or registration is allowed
-          if (!(await isRegistrationAllowed())) {
-            throw new TRPCError({ code: 'FORBIDDEN', message: 'Registration is disabled' });
-          }
-          if (!password) {
-            throw new TRPCError({ code: 'UNAUTHORIZED', message: 'Password is required' });
-          }
-          const passwordHash = await hashPassword(password!);
-          const res = await prisma.accounts.create({ data: { name, password: passwordHash, nickname: name, role: 'user' } });
-          await prisma.accounts.update({ where: { id: res.id }, data: { apiToken: await generateApiToken({ id: res.id, name: name ?? '', role: 'user' }) } });
-          return true;
+          throw new TRPCError({ code: 'FORBIDDEN', message: 'Account creation is only available through verified registration' });
         }
       })
     }),
@@ -527,13 +574,13 @@ export const userRouter = router({
     }))
     .output(z.union([z.boolean(), z.any()]))
     .mutation(async ({ input }) => {
-      return prisma.$transaction(async () => {
+      return prisma.$transaction(async (tx) => {
         const { id, nickname, name, password } = input
 
         const update: Prisma.accountsUpdateInput = {}
 
-        if (name && (!id || (id && (await prisma.accounts.findUnique({ where: { id } }))?.name !== name))) {
-          const hasSameUser = await prisma.accounts.findFirst({ where: { name } });
+        if (name && (!id || (id && (await tx.accounts.findUnique({ where: { id } }))?.name !== name))) {
+          const hasSameUser = await tx.accounts.findFirst({ where: { name } });
           if (hasSameUser) {
             throw new TRPCError({
               code: 'CONFLICT',
@@ -549,15 +596,15 @@ export const userRouter = router({
             update.password = passwordHash
           }
           if (nickname) update.nickname = nickname
-          await prisma.accounts.update({ where: { id }, data: update })
+          await tx.accounts.update({ where: { id }, data: update })
           return true
         } else {
           if (!password) {
             throw new TRPCError({ code: 'UNAUTHORIZED', message: 'Password is required' });
           }
           const passwordHash = await hashPassword(password!)
-          const res = await prisma.accounts.create({ data: { name, password: passwordHash, nickname: name, role: 'user' } })
-          await prisma.accounts.update({ where: { id: res.id }, data: { apiToken: await generateApiToken({ id: res.id, name: name ?? '', role: 'user' }) } })
+          const res = await tx.accounts.create({ data: { name, password: passwordHash, nickname: name, role: 'user' } })
+          await tx.accounts.update({ where: { id: res.id }, data: { apiToken: await generateApiToken({ id: res.id, name: name ?? '', role: 'user' }, undefined, tx) } })
           return true
         }
       })

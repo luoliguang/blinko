@@ -79,7 +79,7 @@ ENV NODE_ENV=production
 # If there is a proxy or load balancer behind HTTPS, you may need to disable secure cookies
 ENV DISABLE_SECURE_COOKIE=false
 # Set Trust Proxy
-ENV TRUST_PROXY=1
+ENV TRUST_PROXY=0
 # Set Sharp environment variables
 ENV SHARP_IGNORE_GLOBAL_LIBVIPS=1
 ENV npm_config_sharp_binary_host="https://npmmirror.com/mirrors/sharp"

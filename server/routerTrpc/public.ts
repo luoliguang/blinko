@@ -49,12 +49,7 @@ export const publicRouter = router({
       ),
     )
     .query(async function () {
-      const config = await getGlobalConfig({ useAdmin: true });
-      return (config.oauth2Providers || []).map((provider) => ({
-        id: provider.id,
-        name: provider.name,
-        icon: provider.icon,
-      }));
+      return [];
     }),
   latestClientVersion: publicProcedure
     .meta({ openapi: { method: 'GET', path: '/v1/public/latest-client-version', summary: 'Get latest client version', tags: ['Public'] } })

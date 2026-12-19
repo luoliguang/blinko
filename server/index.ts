@@ -142,14 +142,7 @@ async function setupApiRoutes(app: express.Application) {
   app.use('/api/auth/login', loginLimiter);
   app.use('/api/auth/verify-2fa', loginLimiter);
   app.use('/api/auth', authLimiter);
-  app.use('/api/v1/user/register', registrationLimiter);
   app.use('/api/v1/user/upsert', registrationLimiter);
-  app.use('/api/trpc', (req, res, next) => {
-    if (req.path.split(',').some(path => /(?:^|\/)users\.(?:register|upsertUser|upsertUserByAdmin)$/.test(path))) {
-      return registrationLimiter(req, res, next);
-    }
-    next();
-  });
   // Authentication routes
   app.use('/api/auth', authRoutes);
 

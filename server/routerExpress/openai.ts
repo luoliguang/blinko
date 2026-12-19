@@ -45,7 +45,6 @@ router.post('/chat/completions', async (req, res) => {
     const withRAG = !!config.embeddingModelId;
     const withTools = !!config.tavilyApiKey;
     const withOnline = !!config.tavilyApiKey;
-    console.log('req.body', req.body);
     if (!req.body || typeof req.body !== 'object') {
       return res.status(400).json({
         error: { message: 'Invalid request body' }

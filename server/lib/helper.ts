@@ -142,14 +142,14 @@ export async function generateFeed(userId: number, origin: string, rows: number 
 
 let isLoading = false
 
-export const getNextAuthSecret = async () => {
+export const getNextAuthSecret = async (db: Pick<typeof prisma, 'config'> = prisma) => {
   const configKey = 'JWT_SECRET';
   let secret = process.env.JWT_SECRET;
   if (isLoading) {
     return secret!
   }
   if (!secret || secret === 'my_ultra_secure_nextauth_secret') {
-    const savedSecret = await prisma.config.findFirst({
+    const savedSecret = await db.config.findFirst({
       where: { key: configKey }
     });
     if (savedSecret) {
@@ -157,7 +157,7 @@ export const getNextAuthSecret = async () => {
       secret = savedSecret.config.value as string;
     } else {
       const newSecret = crypto.randomBytes(32).toString('base64');
-      await prisma.config.create({
+      await db.config.create({
         data: {
           key: configKey,
           config: { value: newSecret }
@@ -170,9 +170,9 @@ export const getNextAuthSecret = async () => {
   return secret;
 }
 
-export const generateApiToken = async (user: { id: number, name: string, role: string }, permissions?: string[]) => {
-  const secret = await getNextAuthSecret();
-  const account = await prisma.accounts.findUnique({
+export const generateApiToken = async (user: { id: number, name: string, role: string }, permissions?: string[], db: Pick<typeof prisma, 'accounts' | 'config'> = prisma) => {
+  const secret = await getNextAuthSecret(db);
+  const account = await db.accounts.findUnique({
     where: { id: user.id },
     select: { tokenVersion: true, disabledAt: true }
   });

@@ -143,7 +143,7 @@ export const configRouter = router({
           const configToKeep = matchedConfigs.find((c) => c.userId == null) ?? matchedConfigs[0];
           updateResult = await prisma.config.update({
             where: { id: configToKeep?.id },
-            data: { config: { type: typeof value, value } }
+            data: { userId: null, config: { type: typeof value, value } }
           });
           
           if (matchedConfigs.length > 1) {

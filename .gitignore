@@ -41,3 +41,6 @@ PLANNING.md
 TASK.md
 android/
 .gradle/
+
+# Security incident evidence and audit documents stay outside the repository
+security-audit-*/

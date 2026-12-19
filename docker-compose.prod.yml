@@ -8,6 +8,10 @@ services:
     # container_name: blinko-website
     environment:
       NODE_ENV: production
+      TRUST_PROXY: ${TRUST_PROXY:-0}
+      TURNSTILE_SITE_KEY: ${TURNSTILE_SITE_KEY:-}
+      TURNSTILE_SECRET_KEY: ${TURNSTILE_SECRET_KEY:-}
+      TURNSTILE_ALLOWED_HOSTNAMES: ${TURNSTILE_ALLOWED_HOSTNAMES:-}
       # NEXTAUTH_URL: http://localhost:1111
       # NEXT_PUBLIC_BASE_URL: http://localhost:1111
       NEXTAUTH_SECRET: my_ultra_secure_nextauth_secret
@@ -24,7 +28,7 @@ services:
         max-size: "10m"
         max-file: "3"
     ports:
-      - 1111:1111
+      - 127.0.0.1:1111:1111
     healthcheck:
       test: ["CMD", "curl", "-f", "http://blinko-website:1111/"]
       interval: 30s 

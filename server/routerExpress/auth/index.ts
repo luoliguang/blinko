@@ -1,5 +1,5 @@
 import express from 'express';
-import passport, { ensureOAuthStrategies } from './config';
+import passport from './config';
 
 import { prisma } from '../../prisma';
 import { authenticator } from 'otplib';
@@ -14,69 +14,11 @@ const router = express.Router();
 const pendingLogins = new TwoFactorLogin(prisma.session);
 const twoFactorLimit = new TwoFactorRateLimit();
 
-async function handleOAuthCallback(req: any, res: any, err: any, user: any, info: any) {
-  if (err) {
-    console.error('OAuth authentication failed');
-    return res.redirect('/oauth-callback?error=Authentication%20failed');
-  }
-
-  if (!user) {
-    if (info && info.requiresTwoFactor) {
-      const challenge = await pendingLogins.issue(Number(info.userId));
-      res.set('Referrer-Policy', 'no-referrer');
-      return res.redirect(`/oauth-callback#requiresTwoFactor=true&userId=${info.userId}&challenge=${challenge}`);
-    }
-    return res.redirect('/oauth-callback?error=Authentication%20failed');
-  }
-
-  console.log('oauth verify success, user:', user.id);
-  setAuthCookie(req, res, user.token);
-  return res.redirect('/oauth-callback?success=true');
-}
-
-const logOAuthRequest = (provider: string) => (req: any, res: any, next: any) => {
-  console.info('OAuth authentication request', { ip: req.ip });
-  next();
+const oauthUnavailable: express.RequestHandler = (_req, res) => {
+  res.status(403).json({ error: 'OAuth sign-in is temporarily unavailable.' });
 };
 
-router.get('/github', logOAuthRequest('GitHub'), async (req, res, next) => {
-  await ensureOAuthStrategies('github');
-  console.log('GitHub authentication route accessed');
-  passport.authenticate('github', { scope: ['user:email'] })(req, res, next);
-});
-
-router.get('/callback/:providerId', async (req, res, next) => {
-  const providerId = req.params.providerId;
-  await ensureOAuthStrategies(providerId);
-  console.log(`${providerId} callback route accessed`);
-  passport.authenticate(providerId, (err, user, info) => {
-    void handleOAuthCallback(req, res, err, user, info).catch(next);
-  })(req, res, next);
-});
-
-router.get('/google', logOAuthRequest('Google'), async (req, res, next) => {
-  await ensureOAuthStrategies('google');
-  console.log('Google authentication route accessed');
-  passport.authenticate('google', { scope: ['profile', 'email'] })(req, res, next);
-});
-
-router.get('/facebook', logOAuthRequest('Facebook'), async (req, res, next) => {
-  await ensureOAuthStrategies('facebook');
-  console.log('facebook authentication route accessed');
-  passport.authenticate('facebook', { scope: ['email'] })(req, res, next);
-});
-
-router.get('/twitter', logOAuthRequest('Twitter'), async (req, res, next) => {
-  await ensureOAuthStrategies('twitter');
-  console.log('twitter authentication route accessed');
-  passport.authenticate('twitter')(req, res, next);
-});
-
-router.get('/discord', logOAuthRequest('Discord'), async (req, res, next) => {
-  await ensureOAuthStrategies('discord');
-  console.log('discord authentication route accessed');
-  passport.authenticate('discord', { scope: ['identify', 'email'] })(req, res, next);
-});
+router.get('/callback/:providerId', oauthUnavailable);
 
 
 router.post('/login', (req, res, next) => {
@@ -247,22 +189,6 @@ router.get('/profile', async (req: any, res) => {
   }
 });
 
-router.get('/:providerId', logOAuthRequest('Custom'), async (req, res, next) => {
-  const providerId = req.params.providerId;
-  await ensureOAuthStrategies(providerId);
-  console.log(`Custom OAuth provider ${providerId} authentication route accessed`);
-  
-  const predefinedProviders = ['github', 'google', 'facebook', 'twitter', 'discord'];
-  if (predefinedProviders.includes(providerId.toLowerCase())) {
-    return next();
-  }
-  
-  passport.authenticate(providerId, {
-    scope: ['openid', 'profile', 'email'],
-    state: Math.random().toString(36).substring(2, 12)
-  })(req, res, next);
-});
-
 
 router.post('/logout', (req: any, res) => {
   clearAuthCookie(req, res);
@@ -283,4 +209,6 @@ router.get('/validate-token', async (req, res) => {
   }
 });
 
-export default router; 
+router.get('/:providerId', oauthUnavailable);
+
+export default router;

@@ -29,6 +29,8 @@ const auditedProcedure = t.procedure.use(async ({ ctx, path, type, next }) => {
     console.info(JSON.stringify({ event: 'security.api', time: new Date().toISOString(), path, code, accountId: ctx?.id ?? null, ip: ctx?.ip ?? null }));
   }
   if (!result.ok && result.error.code === 'INTERNAL_SERVER_ERROR') {
+    const cause = (result.error as any).cause;
+    console.error(JSON.stringify({ event: 'security.internal_error', path, code: cause?.code ?? null }));
     throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'Internal server error' });
   }
   return result;
